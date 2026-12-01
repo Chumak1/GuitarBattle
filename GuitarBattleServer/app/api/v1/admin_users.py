@@ -15,8 +15,8 @@ email or other personal data is written to the log.
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -35,6 +35,8 @@ from app.schemas.admin_users import (
     AdminUserCharacterRemoval,
     AdminUserCharacters,
     AdminUserOverview,
+    AdminUserSearchItem,
+    AdminUserSearchResponse,
 )
 from app.services.admin_user_stats import battle_stats, online_stats
 from app.services.characters import grant_character
@@ -88,6 +90,58 @@ def _require_character(db: Session, character_id: UUID) -> UiCharacter:
             status_code=status.HTTP_404_NOT_FOUND, detail="character_not_found"
         )
     return character
+
+
+def _search_pattern(search: str) -> str:
+    """Escape LIKE wildcards so a literal ``%`` cannot match everything."""
+    escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+@router.get(
+    "",
+    response_model=AdminUserSearchResponse,
+    summary="Find accounts by login, display name or email",
+)
+def search_users(
+    search: str = Query(
+        ..., min_length=1, max_length=100, description="Substring of login, name or email"
+    ),
+    limit: int = Query(default=10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminUserSearchResponse:
+    """Lightweight player picker for the admin panel.
+
+    Matches login, display name and email case-insensitively (the email is only
+    *searchable*, never returned: the answer carries login, display name and the
+    avatar URL, and personal data stays in ``GET /admin/statistics/users``).
+    Ordering is by login, so repeated searches are stable while typing.
+    """
+    pattern = _search_pattern(search.strip())
+    rows = db.scalars(
+        select(User)
+        .where(
+            or_(
+                User.username.ilike(pattern, escape="\\"),
+                User.display_name.ilike(pattern, escape="\\"),
+                User.email.ilike(pattern, escape="\\"),
+            )
+        )
+        .order_by(User.username.asc())
+        .limit(limit)
+    ).all()
+    return AdminUserSearchResponse(
+        items=[
+            AdminUserSearchItem(
+                id=user.id,
+                username=user.username,
+                display_name=user.display_name or user.username,
+                avatar=user.avatar_image_url or None,
+            )
+            for user in rows
+        ]
+    )
 
 
 @router.get(

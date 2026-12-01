@@ -29,6 +29,7 @@ BEFORE_APP_AUDIO = "0012_song_archive"
 STAGE_TABLE = "stage_levels"
 BEFORE_STAGE_STANDALONE = "0024_duel_lobbies"
 BEFORE_CHARACTER_UNLOCKS = "0028_campaign_song_bot_level"
+BEFORE_CAMPAIGN_ACCESS = "0037_statistics_excluded"
 
 
 def _alembic_config() -> Config:
@@ -374,6 +375,73 @@ def test_statistics_excluded_column_round_trip(db_engine, clean_db):
                 connection.scalar(
                     text("SELECT statistics_excluded FROM users WHERE id = :id"),
                     {"id": user_id},
+                )
+                is False
+            )
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_campaign_access_migration_keeps_existing_towers_public(
+    db_engine, clean_db
+):
+    """0038 backfills ``is_published = TRUE`` so production keeps its towers."""
+    legacy_id = uuid.uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO campaigns (id, name, bot_level)
+                VALUES (:id, 'Legacy tower', 1)
+                """
+            ),
+            {"id": legacy_id},
+        )
+
+    config = _alembic_config()
+    try:
+        command.downgrade(config, BEFORE_CAMPAIGN_ACCESS)
+        assert "is_published" not in _columns(db_engine, "campaigns")
+        assert not _has_table(db_engine, "campaign_access")
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM campaigns WHERE id = :id"),
+                    {"id": legacy_id},
+                )
+                == 1
+            )
+
+        command.upgrade(config, "head")
+        assert "is_published" in _columns(db_engine, "campaigns")
+        assert _has_table(db_engine, "campaign_access")
+        with db_engine.connect() as connection:
+            # The tower that existed before the migration stays visible.
+            assert (
+                connection.scalar(
+                    text("SELECT is_published FROM campaigns WHERE id = :id"),
+                    {"id": legacy_id},
+                )
+                is True
+            )
+
+        # A tower created afterwards is a draft thanks to the column default.
+        fresh_id = uuid.uuid4()
+        with db_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO campaigns (id, name, bot_level)
+                    VALUES (:id, 'Fresh tower', 1)
+                    """
+                ),
+                {"id": fresh_id},
+            )
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT is_published FROM campaigns WHERE id = :id"),
+                    {"id": fresh_id},
                 )
                 is False
             )

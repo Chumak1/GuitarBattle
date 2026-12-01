@@ -120,3 +120,22 @@ class AdminUserCharacterRemoval(BaseModel):
     #: selection was cleared.
     cleared_selected: bool
     selected_character_id: int | None = None
+
+
+class AdminUserSearchItem(BaseModel):
+    """One account in the administrator's player picker.
+
+    Deliberately minimal: the picker only needs to identify the account. The
+    email, IPs and statistics stay in ``GET /admin/statistics/users``, which
+    remains the place to look at personal data.
+    """
+
+    id: UUID
+    username: str
+    display_name: str
+    #: Origin-relative avatar URL (``/media/avatars/...``) or ``None``.
+    avatar: str | None = None
+
+
+class AdminUserSearchResponse(BaseModel):
+    items: list[AdminUserSearchItem] = Field(default_factory=list)

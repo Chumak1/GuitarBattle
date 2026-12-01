@@ -51,7 +51,7 @@ def create_campaign(
     if isinstance(admin_headers, dict) and "headers" in admin_headers:
         admin_headers = admin_headers["headers"]
 
-    payload = {"name": "Tower " + uuid.uuid4().hex[:8], "bot_level": 1}
+    payload = {"name": "Tower " + uuid.uuid4().hex[:8], "bot_level": 1, "is_published": True}
     if reward_character_id is not None:
         payload["reward_character_id"] = reward_character_id
     created = client.post(CAMPAIGNS_ADMIN, json=payload, headers=admin_headers)

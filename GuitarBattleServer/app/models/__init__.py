@@ -33,7 +33,7 @@ from app.models.duel import (
     DuelParticipant,
     DuelSongBest,
 )
-from app.models.campaign import Campaign, CampaignSong, CampaignStageRun
+from app.models.campaign import Campaign, CampaignAccess, CampaignSong, CampaignStageRun
 from app.models.character_unlocks import UserCampaignProgress, UserCharacter
 from app.models.social import (
     FriendRequest,
@@ -67,7 +67,7 @@ __all__ = [
     "UserAchievement", "XpAward",
     "DuelMatch", "DuelParticipant", "DuelEvent",
     "DuelLobby", "DuelLobbyMessage", "DuelSongBest",
-    "Campaign", "CampaignSong", "CampaignStageRun",
+    "Campaign", "CampaignSong", "CampaignStageRun", "CampaignAccess",
     "Friendship", "FriendRequest", "UserBlock", "UserPrivacy", "UserRival",
     "PlayerActivity", "SocialNotification",
     "DirectMessage",

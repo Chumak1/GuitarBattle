@@ -8,7 +8,7 @@
   <title>GuitarBattle — админ-панель</title>
   <link href="./vendor/bootstrap.min.css" rel="stylesheet">
   <link href="./vendor/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="./admin.css?v=20261124-1" rel="stylesheet">
+  <link href="./admin.css?v=20261201-1" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/app/logo.svg">
 </head>
 <body>
@@ -621,6 +621,7 @@
                 <thead>
                   <tr>
                     <th scope="col">Кампания</th>
+                    <th scope="col">Статус</th>
                     <th scope="col">Бот</th>
                     <th scope="col">Песен</th>
                     <th scope="col" class="d-none d-lg-table-cell">Обновлена</th>
@@ -628,7 +629,7 @@
                   </tr>
                 </thead>
                 <tbody id="campaignsBody">
-                  <tr><td colspan="5" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>
+                  <tr><td colspan="6" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>
                 </tbody>
               </table>
             </div>
@@ -654,6 +655,24 @@
             </div>
 
             <div id="campaignEditorAlert" class="alert alert-danger" role="alert" hidden></div>
+
+            <h3 class="h6 mt-1 mb-2">Публикация</h3>
+            <div class="row g-3 mb-3 align-items-start">
+              <div class="col-12 col-lg-7">
+                <div class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="campaignEditPublished">
+                  <label class="form-check-label" for="campaignEditPublished">Опубликована</label>
+                </div>
+                <div class="form-hint">
+                  Черновик не виден игрокам. Опубликованная башня без списка доступа видна всем.
+                  Переключатель сохраняется сразу.
+                </div>
+              </div>
+              <div class="col-12 col-lg-5 d-flex flex-wrap gap-2 align-items-center justify-content-lg-end">
+                <span id="campaignEditStatus" class="badge-soft badge-draft">Черновик</span>
+                <span id="campaignEditAccessCount" class="badge-soft badge-empty">Доступ: 0</span>
+              </div>
+            </div>
 
             <div class="row g-3 mb-3">
               <div class="col-12 col-md-7">
@@ -719,6 +738,27 @@
                 <div class="form-hint">Необязательно. Пусто — «Complete &lt;название&gt;».</div>
               </div>
             </div>
+
+            <h3 class="h6 mt-3 mb-2">Пользователи с доступом</h3>
+            <div class="row g-2 align-items-end mb-2">
+              <div class="col-12 col-lg-8">
+                <label class="form-label" for="campaignAccessSearch">Найти игрока</label>
+                <input id="campaignAccessSearch" class="form-control" type="search" minlength="2"
+                       placeholder="Логин или имя" autocomplete="off">
+                <div class="form-hint">
+                  Тестовая башня видна только перечисленным игрокам. Пустой список — после публикации
+                  башня доступна всем. Изменения применяются сразу.
+                </div>
+              </div>
+              <div class="col-12 col-lg-4 d-flex justify-content-lg-end">
+                <span id="campaignAccessSelectedCount" class="badge-soft badge-empty">Выбрано: 0</span>
+              </div>
+            </div>
+            <div id="campaignAccessResults" class="d-flex flex-column gap-2 mb-2"></div>
+            <ul id="campaignAccessList" class="list-unstyled d-flex flex-column gap-2 mb-2"></ul>
+            <p id="campaignAccessEmpty" class="form-hint mb-0">
+              Список пуст — после публикации башня доступна всем игрокам.
+            </p>
 
             <h3 class="h6 mt-3 mb-2">Этапы</h3>
             <div class="row g-2 align-items-end mb-3">
@@ -2196,7 +2236,7 @@
   <script src="/app/landing-i18n.js"></script>
   <script src="./admin-statistics.js?v=20261122-1"></script>
   <script src="./admin-daily.js?v=20261027-1"></script>
-  <script src="./admin-campaigns.js?v=20261114-1"></script>
+  <script src="./admin-campaigns.js?v=20261201-1"></script>
   <script src="./admin-site.js?v=20261124-1"></script>
   <script src="./admin-artwork.js?v=20261120-1"></script>
   <script src="./admin-gameplay.js?v=20261110-1"></script>

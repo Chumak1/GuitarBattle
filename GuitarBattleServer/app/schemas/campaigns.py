@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -60,10 +60,53 @@ class CampaignItem(BaseModel):
     updated_at: datetime
 
 
+class AdminCampaignAccessUser(BaseModel):
+    """One account in the tester list of a campaign.
+
+    Only the fields an administrator needs to recognise the player are
+    exposed: no email, no IP, no timestamps.
+    """
+
+    id: UUID
+    username: str
+    display_name: str
+    #: Origin-relative avatar URL (``/media/avatars/...``) or ``None``.
+    avatar: str | None = None
+
+
 class AdminCampaignItem(CampaignItem):
-    """Admin payload: the reward character keeps its internal UUID."""
+    """Admin payload: the reward character keeps its internal UUID.
+
+    Publication fields are admin-only, so the public payload a client already
+    parses stays byte-identical:
+
+    * ``is_published`` — the stored flag;
+    * ``status`` — derived: ``draft`` (not published), ``test`` (published with
+      a non-empty access list) or ``published`` (published, empty access list);
+    * ``access_count`` — number of accounts in ``campaign_access``;
+    * ``access_users`` — the list itself, filled by the single-campaign
+      responses (list/create/update/access changes) and ``None`` in the
+      ``GET /admin/campaigns`` collection, where only the count is loaded.
+    """
 
     reward_character_id: UUID | None = None
+    is_published: bool = False
+    status: Literal["draft", "test", "published"] = "draft"
+    access_count: int = 0
+    access_users: list[AdminCampaignAccessUser] | None = None
+
+
+class CampaignAccessUpdate(BaseModel):
+    """Accounts to grant access to a test tower.
+
+    Idempotent: ids already in the list are skipped, so the same request can be
+    replayed. An unknown id rejects the whole request with **404** and nothing
+    is written.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    user_ids: list[UUID] = Field(default_factory=list, max_length=500)
 
 
 class CampaignListResponse(BaseModel):
@@ -104,6 +147,9 @@ class CampaignCreate(BaseModel):
     reward_condition: str | None = Field(default=None, max_length=200)
     #: Optional tower description. The cover is set only by the upload route.
     description: str | None = Field(default=None, max_length=400)
+    #: New towers are created as drafts (``False``); ``True`` publishes right
+    #: away and is the only way to make the tower playable.
+    is_published: bool = False
 
     @field_validator("name")
     @classmethod
@@ -127,7 +173,8 @@ class CampaignUpdate(BaseModel):
     ``reward_character_id: null`` / ``reward_condition: null`` (or an empty
     string) clear the reward. ``description: null`` (or an empty string) clears
     the description. ``name`` and ``bot_level`` stay NOT NULL: an explicit
-    ``null`` is rejected with 422 by the endpoint.
+    ``null`` is rejected with 422 by the endpoint. ``is_published`` is the
+    publication switch; an explicit ``null`` is a 422 as well.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -137,6 +184,7 @@ class CampaignUpdate(BaseModel):
     reward_character_id: UUID | None = None
     reward_condition: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=400)
+    is_published: bool | None = None
 
     @field_validator("name")
     @classmethod

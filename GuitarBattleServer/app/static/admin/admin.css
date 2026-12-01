@@ -485,6 +485,13 @@ code {
   border-color: rgba(243, 196, 81, 0.22);
 }
 
+/* Campaign status "test": published, but restricted to listed accounts. */
+.badge-test {
+  color: #a8cfff;
+  background: rgba(109, 183, 255, 0.10);
+  border-color: rgba(109, 183, 255, 0.23);
+}
+
 .badge-empty {
   color: #a8b4c0;
   background: rgba(255, 255, 255, 0.055);
@@ -1071,6 +1078,15 @@ code {
 
 .campaign-cover-preview {
   max-width: 22rem;
+}
+
+/* Avatar of one account in the tester list of a campaign. */
+.campaign-access-avatar {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--gb-border-strong);
 }
 
 .campaign-cover-preview img {

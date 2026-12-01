@@ -8,7 +8,14 @@ songs in ``campaign_songs``; the order is stored explicitly in ``position``
 (0-based) so the same song can appear in many campaigns, but only once per
 campaign.
 
-Deletion rules (mirrored by migration ``0026`` and ``0029``):
+Publication (migration ``0038_campaign_access``): a tower starts unpublished
+(``is_published = false``) and is invisible to players. Publishing it with an
+empty ``campaign_access`` list makes it public; adding testers to
+``campaign_access`` restricts it to exactly those accounts while the
+administrator keeps working on it. The status shown to administrators is derived
+from both facts — see :func:`app.services.campaigns.campaign_status`.
+
+Deletion rules (mirrored by migration ``0026``, ``0029`` and ``0038``):
 
 * ``campaign_songs.campaign_id`` -> ``CASCADE``: deleting a campaign removes its
   ordered list.
@@ -18,6 +25,8 @@ Deletion rules (mirrored by migration ``0026`` and ``0029``):
   public endpoint filters unpublished songs out.
 * ``user_campaign_progress.campaign_id`` -> ``CASCADE``: progress disappears with
   its tower.
+* ``campaign_access.campaign_id`` / ``campaign_access.user_id`` -> ``CASCADE``:
+  the access list disappears with its tower or with the deleted account.
 * ``campaigns.reward_character_id`` -> ``SET NULL``: deleting a character only
   stops the tower from rewarding it; already granted collections keep the row.
 """
@@ -91,6 +100,14 @@ class Campaign(Base):
     )
     #: Free-form administrator description shown on the campaign (tower) card.
     description: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    #: ``False`` (the default) keeps the tower invisible to players: it is a
+    #: draft the administrator is still building. ``True`` makes it playable —
+    #: for every account when :class:`CampaignAccess` is empty, or only for the
+    #: listed testers otherwise. The game endpoints filter on it on every
+    #: request; nothing is cached.
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -230,6 +247,45 @@ class CampaignStageRun(Base):
     )
     pb_bonus: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class CampaignAccess(Base):
+    """One account allowed to play a *test* tower.
+
+    The list only matters for a published campaign with at least one row: then
+    exactly the listed accounts see it (``status = "test"``). An empty list
+    means "everyone", so unpublishing is the only way to keep a tower private.
+
+    A row is written and removed by the administrator API only; the player
+    payload never exposes the list. Both foreign keys cascade, so deleting the
+    tower or the account (``DELETE /admin/users/{id}``) removes the grant.
+    """
+
+    __tablename__ = "campaign_access"
+    __table_args__ = (
+        UniqueConstraint(
+            "campaign_id", "user_id", name="uq_campaign_access_campaign_user"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("campaigns.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

@@ -46,7 +46,7 @@ def cover_dir(tmp_path, monkeypatch):
 
 
 def _create(client, admin_user, *, name: str = "Cover tower", description=None):
-    payload = {"name": name, "bot_level": 1}
+    payload = {"name": name, "bot_level": 1, "is_published": True}
     if description is not None:
         payload["description"] = description
     return client.post(ADMIN, json=payload, headers=admin_user["headers"])

@@ -130,6 +130,24 @@ def publish_song(client, admin_headers: dict[str, str], song_id: str) -> dict[st
     return response.json()
 
 
+def publish_campaign(
+    client, admin_headers: dict[str, str], campaign_id: str, *, published: bool = True
+) -> dict[str, Any]:
+    """Switch ``campaigns.is_published`` through the admin PATCH endpoint.
+
+    Towers are created as drafts (migration 0038), so a test that expects the
+    tower on the public endpoint publishes it first. ``published=False`` is the
+    "take it down again" direction.
+    """
+    response = client.patch(
+        f"{API}/admin/campaigns/{campaign_id}",
+        json={"is_published": published},
+        headers=admin_headers,
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def schedule_daily(
     client, admin_headers: dict[str, str], weekday: int, song_id: str | None
 ) -> dict[str, Any]:

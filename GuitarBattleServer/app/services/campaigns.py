@@ -4,6 +4,18 @@ A campaign is a small aggregate: one row in ``campaigns`` plus an ordered list
 of ``campaign_songs``. Both endpoints return the same flattened payload; the
 public one filters the stages down to published songs and drops campaigns that
 end up without any playable stage.
+
+Publication is decided here, not in the endpoint:
+
+* ``campaigns.is_published = false`` → ``draft``: invisible to every player;
+* published with an empty ``campaign_access`` list → ``published``: visible to
+  everyone (anonymous callers included);
+* published with at least one access row → ``test``: visible only to the listed
+  accounts.
+
+An administrator bypasses the filter on every endpoint, so a draft can be
+played before it is handed to testers. Nothing is cached: a flag or access
+change applies to the very next request.
 """
 from __future__ import annotations
 
@@ -12,13 +24,16 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, true
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.campaign import Campaign, CampaignSong
+from app.models.campaign import Campaign, CampaignAccess, CampaignSong
 from app.models.character_unlocks import UserCampaignProgress
 from app.models.song import Song
+from app.models.user import User
 from app.schemas.campaigns import (
+    AdminCampaignAccessUser,
     AdminCampaignItem,
     CampaignItem,
     CampaignProgressItem,
@@ -34,6 +49,109 @@ from app.services.gameplay_media import character_sheet_url
 MAX_CAMPAIGN_SONGS = 200
 
 BOT_LEVEL_LABELS = {0: "easy", 1: "normal", 2: "hard"}
+
+#: Derived publication status shown to administrators (and in the admin list).
+CAMPAIGN_STATUS_DRAFT = "draft"
+CAMPAIGN_STATUS_TEST = "test"
+CAMPAIGN_STATUS_PUBLISHED = "published"
+
+
+def campaign_status(is_published: bool, access_count: int) -> str:
+    """Administrator-facing status: draft, test or published.
+
+    The three states are mutually exclusive and fully derived from the stored
+    flag plus the access list, so there is nothing to keep in sync:
+
+    * not published → ``draft`` (the access list is irrelevant);
+    * published with testers → ``test`` (only they can play it);
+    * published without testers → ``published`` (everyone can play it).
+    """
+    if not is_published:
+        return CAMPAIGN_STATUS_DRAFT
+    return CAMPAIGN_STATUS_TEST if int(access_count or 0) else CAMPAIGN_STATUS_PUBLISHED
+
+
+def campaign_visibility_clause(
+    user: User | None,
+) -> ColumnElement[bool]:
+    """SQL condition selecting the campaigns ``user`` may play.
+
+    ``user is None`` is the anonymous case: only published towers with an empty
+    access list are returned, so a test tower is never leaked to a caller
+    without a token. The rule is applied in SQL (not after loading), which keeps
+    the query count constant and makes the list and the per-id check share
+    exactly the same semantics.
+    """
+    if user is not None and user.is_admin:
+        # The administrator previews and plays everything, flags or not.
+        return true()
+
+    has_none = ~(
+        select(CampaignAccess.id)
+        .where(CampaignAccess.campaign_id == Campaign.id)
+        .exists()
+    )
+    if user is None:
+        return and_(Campaign.is_published.is_(True), has_none)
+
+    listed = (
+        select(CampaignAccess.id)
+        .where(
+            CampaignAccess.campaign_id == Campaign.id,
+            CampaignAccess.user_id == user.id,
+        )
+        .exists()
+    )
+    return and_(Campaign.is_published.is_(True), or_(has_none, listed))
+
+
+def campaign_is_visible(db: Session, campaign_id: UUID, user: User | None) -> bool:
+    """Same rule as :func:`campaign_visibility_clause`, checked per request."""
+    return (
+        db.scalar(
+            select(Campaign.id).where(
+                Campaign.id == campaign_id,
+                campaign_visibility_clause(user),
+            )
+        )
+        is not None
+    )
+
+
+def campaign_access_counts(db: Session) -> dict[UUID, int]:
+    """``campaign_id -> number of testers`` in one grouped query."""
+    rows = db.execute(
+        select(CampaignAccess.campaign_id, func.count(CampaignAccess.id)).group_by(
+            CampaignAccess.campaign_id
+        )
+    ).all()
+    return {campaign_id: int(count) for campaign_id, count in rows}
+
+
+def campaign_access_users(
+    db: Session, campaign_id: UUID
+) -> list[AdminCampaignAccessUser]:
+    """Tester list of one tower, ordered by login.
+
+    Only the identification fields are selected: an administrator needs to
+    recognise the account, not to read its email or IP history.
+    """
+    rows = db.execute(
+        select(User.id, User.username, User.display_name, User.avatar_image_url)
+        .join(CampaignAccess, CampaignAccess.user_id == User.id)
+        .where(CampaignAccess.campaign_id == campaign_id)
+        .order_by(func.lower(User.username).asc(), User.id.asc())
+    ).all()
+    return [
+        AdminCampaignAccessUser(
+            id=row.id,
+            username=row.username,
+            display_name=row.display_name or row.username,
+            avatar=row.avatar_image_url or None,
+        )
+        for row in rows
+    ]
+
 
 
 def effective_bot_level(campaign: Campaign, link: CampaignSong) -> int:
@@ -67,11 +185,29 @@ def list_campaigns(db: Session) -> Sequence[Campaign]:
     ).all()
 
 
+def visible_campaigns(
+    db: Session, user: User | None
+) -> Sequence[Campaign]:
+    """Campaigns the caller may play, in the same stable order.
+
+    The filter runs in SQL (see :func:`campaign_visibility_clause`), so a test
+    tower never reaches a caller who is not on its access list — not even as an
+    empty shell.
+    """
+    return db.scalars(
+        campaign_query()
+        .where(campaign_visibility_clause(user))
+        .order_by(Campaign.name.asc(), Campaign.id.asc())
+    ).all()
+
+
 def serialize_campaign(
     campaign: Campaign,
     *,
     published_only: bool = False,
     admin: bool = False,
+    access_count: int = 0,
+    access_users: list[AdminCampaignAccessUser] | None = None,
 ) -> CampaignItem:
     """Flatten a campaign; ``published_only`` hides unpublished stages.
 
@@ -84,6 +220,10 @@ def serialize_campaign(
     player-facing integer ``public_id``; the admin payload keeps the internal
     UUID (``AdminCampaignItem``). ``reward_condition`` is the administrator text
     or the derived ``"Complete <campaign name>"``.
+
+    ``access_count`` / ``access_users`` are admin-only and passed in by the
+    endpoint (one grouped query for the list, one join for a single tower), so
+    serializing a row never triggers an N+1 query.
     """
     songs: list[CampaignSongItem] = []
     for link in sorted(campaign.songs, key=lambda item: item.position):
@@ -121,6 +261,15 @@ def serialize_campaign(
         reward_id = reward.id if admin else reward.public_id
 
     item_class = AdminCampaignItem if admin else CampaignItem
+    extra = {}
+    if admin:
+        count = int(access_count or 0)
+        extra = {
+            "is_published": bool(campaign.is_published),
+            "status": campaign_status(bool(campaign.is_published), count),
+            "access_count": count,
+            "access_users": access_users,
+        }
     return item_class(
         id=campaign.id,
         name=campaign.name,
@@ -134,22 +283,98 @@ def serialize_campaign(
         description=campaign.description or None,
         created_at=campaign.created_at,
         updated_at=campaign.updated_at,
+        **extra,
     )
 
 
-def public_campaigns(db: Session) -> list[CampaignItem]:
-    """Published view: only published stages, empty campaigns are omitted.
+def public_campaigns(db: Session, user: User | None = None) -> list[CampaignItem]:
+    """Published view for ``user`` (``None`` = anonymous caller).
 
-    A campaign with zero published songs is not a playable tower, so it is not
-    advertised on the public endpoint. It still exists for the administrator and
-    reappears as soon as one of its songs is published again.
+    Only published stages are included and a campaign with zero published songs
+    is not a playable tower, so it is omitted. On top of that the publication
+    rule applies: drafts are skipped for everyone but an administrator, and a
+    test tower is returned only to the accounts on its access list. A tower that
+    is not visible is skipped *before* serialization, so it cannot be inferred
+    from an empty payload either.
     """
     result: list[CampaignItem] = []
-    for campaign in list_campaigns(db):
+    for campaign in visible_campaigns(db, user):
         item = serialize_campaign(campaign, published_only=True)
         if item.song_count:
             result.append(item)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Tester access list (admin)
+# ---------------------------------------------------------------------------
+def add_campaign_access(
+    db: Session, campaign: Campaign, user_ids: Sequence[UUID]
+) -> None:
+    """Grant access to ``user_ids``; idempotent and atomic.
+
+    Every id is validated first, so an unknown one rejects the whole request
+    with **404** and nothing is written. Ids that are already listed are
+    skipped, which makes a retried request a no-op instead of a conflict. A
+    concurrent duplicate insert (two administrators at the same time) is caught
+    by the unique constraint and simply resolves to the stored list.
+    """
+    requested = list(dict.fromkeys(user_ids))
+    if not requested:
+        return
+
+    found = set(
+        db.scalars(select(User.id).where(User.id.in_(requested))).all()
+    )
+    missing = [str(user_id) for user_id in requested if user_id not in found]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown user ids: " + ", ".join(missing),
+        )
+
+    existing = set(
+        db.scalars(
+            select(CampaignAccess.user_id).where(
+                CampaignAccess.campaign_id == campaign.id,
+                CampaignAccess.user_id.in_(requested),
+            )
+        ).all()
+    )
+    db.add_all(
+        CampaignAccess(campaign_id=campaign.id, user_id=user_id)
+        for user_id in requested
+        if user_id not in existing
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        # Another administrator added one of the ids in the meantime: the
+        # requested state is already reached, so answer with the stored list.
+        db.rollback()
+
+
+def remove_campaign_access(
+    db: Session, campaign: Campaign, user_id: UUID
+) -> None:
+    """Revoke one grant; a user who is not listed answers **404**.
+
+    The effect is immediate: the next ``GET /campaigns`` of that account no
+    longer contains the tower and every game endpoint answers 404.
+    """
+    row = db.scalar(
+        select(CampaignAccess).where(
+            CampaignAccess.campaign_id == campaign.id,
+            CampaignAccess.user_id == user_id,
+        )
+    )
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User is not in the campaign access list",
+        )
+    db.delete(row)
+    db.commit()
 
 
 def ensure_unique_name(
@@ -432,7 +657,12 @@ def reset_campaign_progress(
 
 
 def campaign_progress_items(db: Session, user) -> list[CampaignProgressItem]:
-    """Server-side progress of every campaign, for the signed-in player."""
+    """Server-side progress of every campaign the player may play.
+
+    Drafts and test towers the account is not listed for are omitted, so the
+    progress list never reveals a tower the catalogue does not show. An
+    administrator sees every row, like everywhere else.
+    """
     rows = {
         row.campaign_id: row
         for row in db.scalars(
@@ -442,7 +672,7 @@ def campaign_progress_items(db: Session, user) -> list[CampaignProgressItem]:
         ).all()
     }
     items: list[CampaignProgressItem] = []
-    for campaign in list_campaigns(db):
+    for campaign in visible_campaigns(db, user):
         stage_count = public_stage_count(campaign)
         row = rows.get(campaign.id)
         # Read the raw counter WITHOUT clamping: the stage of the current run

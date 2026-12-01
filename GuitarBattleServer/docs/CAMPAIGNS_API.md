@@ -7,14 +7,16 @@ the list, and there is no limit on the number of campaigns.
 
 Migrations: **`0026_campaigns`**, **`0028_campaign_song_bot_level`**,
 **`0029_character_unlocks`** (reward character, per-user progress and character
-collection) and **`0034_campaign_cover`** (cover image URL and description).
+collection), **`0034_campaign_cover`** (cover image URL and description) and
+**`0038_campaign_access`** (publication flag and the tester access list).
 
 ## Data model
 
 | Table | Columns |
 |---|---|
-| `campaigns` | `id UUID PK`, `name varchar(120) NOT NULL UNIQUE`, `bot_level smallint NOT NULL CHECK 0..2`, `reward_character_id UUID NULL FK ui_characters(id) ON DELETE SET NULL`, `reward_condition varchar(200) NULL`, `cover_image_url varchar(500) NULL`, `description varchar(400) NULL`, `created_at`, `updated_at` |
+| `campaigns` | `id UUID PK`, `name varchar(120) NOT NULL UNIQUE`, `bot_level smallint NOT NULL CHECK 0..2`, `reward_character_id UUID NULL FK ui_characters(id) ON DELETE SET NULL`, `reward_condition varchar(200) NULL`, `cover_image_url varchar(500) NULL`, `description varchar(400) NULL`, `is_published boolean NOT NULL DEFAULT false`, `created_at`, `updated_at` |
 | `campaign_songs` | `id UUID PK`, `campaign_id UUID FK campaigns(id) ON DELETE CASCADE`, `song_id UUID FK songs(id) ON DELETE CASCADE`, `position int NOT NULL CHECK >= 0`, `bot_level smallint NULL CHECK 0..2`, `UNIQUE(campaign_id, song_id)`, `UNIQUE(campaign_id, position)`, indexes on `campaign_id` and `song_id` |
+| `campaign_access` | `id UUID PK`, `campaign_id UUID FK campaigns(id) ON DELETE CASCADE`, `user_id UUID FK users(id) ON DELETE CASCADE`, `created_at timestamptz NOT NULL`, `UNIQUE(campaign_id, user_id)`, indexes on `campaign_id` and `user_id` |
 | `user_characters` | `user_id UUID FK users(id) ON DELETE CASCADE`, `character_id UUID FK ui_characters(id) ON DELETE CASCADE`, `unlocked_at timestamptz NOT NULL`, `source_campaign_id UUID NULL FK campaigns(id) ON DELETE SET NULL`, PK `(user_id, character_id)` |
 | `user_campaign_progress` | `user_id UUID FK users(id) ON DELETE CASCADE`, `campaign_id UUID FK campaigns(id) ON DELETE CASCADE`, `best_stage int NOT NULL DEFAULT 0 CHECK >= 0`, `completed_at timestamptz NULL`, `updated_at timestamptz NOT NULL`, PK `(user_id, campaign_id)` |
 
@@ -68,7 +70,10 @@ Both the public and the admin endpoints return the same object:
 }
 ```
 
-List responses wrap the items: `{ "items": [ ... ] }`.
+List responses wrap the items: `{ "items": [ ... ] }`. The **public** object has
+exactly the fields above; the admin object adds `is_published`, `status`,
+`access_count` and `access_users` (see
+[Publication and test access](#publication-and-test-access)).
 
 Notes:
 
@@ -85,6 +90,59 @@ Notes:
   `reward_condition` is the administrator text or the derived
   `Complete <campaign name>`. All three are `null` when the tower rewards
   nothing. They are additive: an older client ignores them.
+
+## Publication and test access
+
+Added by migration **`0038_campaign_access`**. Every campaign carries
+`is_published`; new towers are created **unpublished** and the migration marked
+all existing towers published, so nothing disappeared from production.
+
+The administrator-facing status is derived from two facts (nothing is stored
+twice):
+
+| `is_published` | `campaign_access` rows | `status` | Who can see/play it |
+|---|---|---|---|
+| `false` | any | `draft` | only administrators |
+| `true` | 0 | `published` | everyone, anonymous included |
+| `true` | ≥ 1 | `test` | only the listed accounts (and administrators) |
+
+Rules:
+
+- **No caching.** A flag or access change applies to the very next request.
+- `GET /campaigns` accepts an **optional** Bearer token. With a valid token the
+  response also contains the *test* towers the account is listed for; without a
+  token (or with an expired/broken one — treated as anonymous, never 401) only
+  published towers with an empty access list are returned.
+- Every other game endpoint (`GET /campaigns/progress`,
+  `POST /campaigns/{id}/progress`, `POST /campaigns/{id}/reset`,
+  `POST /campaigns/{id}/stages/{position}/result`) applies the same rule and
+  answers **404** for an inaccessible tower — the same answer as for an unknown
+  id — so a closed tower cannot be probed. `GET /campaigns/progress` simply
+  omits it.
+- An **administrator** bypasses the filter on both the admin and the game
+  endpoints: a draft can be previewed and played before it is handed to testers.
+- The public payload never reveals the flag or the list: `CampaignItem` is
+  unchanged, so the desktop client needs no update.
+
+Admin representation:
+
+```json
+{
+  "id": "...",
+  "name": "Tower riff",
+  "is_published": true,
+  "status": "test",
+  "access_count": 2,
+  "access_users": [
+    {"id": "...", "username": "tester", "display_name": "Tester", "avatar": null}
+  ]
+}
+```
+
+`access_users` is filled by the single-tower admin responses
+(`GET /admin/campaigns/{id}`, `PATCH`, `PUT .../songs`, cover and access
+changes) and is `null` in `GET /admin/campaigns`, where only `access_count` is
+loaded (one grouped query, no N+1).
 
 ## Character unlocks
 
@@ -195,9 +253,13 @@ number of published stages.
 
 ### `GET /api/v1/campaigns`
 
-Anonymous. Returns `{ "items": [Campaign, ...] }`.
+Bearer **optional**. Returns `{ "items": [Campaign, ...] }`.
 
 - Only **published** songs (`is_published = true`) are included.
+- Only towers the caller may play: published, and either with an empty
+  `campaign_access` list or with the caller on it. The token is optional; the
+  client sends it when a player is signed in and then also receives its test
+  towers.
 - Campaigns are ordered by `name`, then by `id` as a stable tie-breaker.
 - **Decision:** a campaign whose published-song list is empty is **omitted**
   from the public response. It stays visible in the admin panel and reappears
@@ -211,15 +273,36 @@ Anonymous → 401, non-admin → 403.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/v1/admin/campaigns` | — | `{items: [Campaign]}` (all stages, including drafts) |
-| POST | `/api/v1/admin/campaigns` | `{name, bot_level, reward_character_id?, reward_condition?, description?}` | 201 `Campaign` (empty song list); 422 unknown reward character |
-| GET | `/api/v1/admin/campaigns/{id}` | — | `Campaign`; 404 unknown |
-| PATCH | `/api/v1/admin/campaigns/{id}` | `{name?, bot_level?, reward_character_id?, reward_condition?, description?}` | `Campaign`; 404 unknown; 409 duplicate name; 422 null/out-of-range/unknown reward |
+| GET | `/api/v1/admin/campaigns` | — | `{items: [Campaign]}` (all stages, including drafts; `access_users: null`) |
+| POST | `/api/v1/admin/campaigns` | `{name, bot_level, reward_character_id?, reward_condition?, description?, is_published?}` | 201 `Campaign` (empty song list, draft unless `is_published: true`); 422 unknown reward character |
+| GET | `/api/v1/admin/campaigns/{id}` | — | `Campaign` with `access_users`; 404 unknown |
+| PATCH | `/api/v1/admin/campaigns/{id}` | `{name?, bot_level?, reward_character_id?, reward_condition?, description?, is_published?}` | `Campaign`; 404 unknown; 409 duplicate name; 422 null/out-of-range/unknown reward |
 | DELETE | `/api/v1/admin/campaigns/{id}` | — | 204; 404 unknown |
 | POST | `/api/v1/admin/campaigns/{id}/cover` | multipart `file` (PNG/JPEG/WebP) | 201 `Campaign` with the new `cover_image_url`; 415 unsupported type; 413 over 2 MiB |
 | DELETE | `/api/v1/admin/campaigns/{id}/cover` | — | `Campaign` with `cover_image_url: null` |
 | PUT | `/api/v1/admin/campaigns/{id}/songs` | `{songs: [{song_id, bot_level?}]}` **или** legacy `{song_ids: [uuid, ...]}` | `Campaign` after the atomic replacement; 404 unknown campaign/song; 422 duplicate ids, out-of-range level, both/neither shape |
 | PATCH | `/api/v1/admin/campaigns/{id}/songs/{song_id}` | `{bot_level: 0..2}` | `Campaign`; 404 unknown campaign or a song that is not a stage; 422 out-of-range level |
+| POST | `/api/v1/admin/campaigns/{id}/access` | `{user_ids: [uuid, ...]}` (≤ 500) | `Campaign` with the updated `access_users`; 404 unknown campaign **or** unknown user id (nothing is written) |
+| DELETE | `/api/v1/admin/campaigns/{id}/access/{user_id}` | — | `Campaign` with the updated list; 404 when the account is not listed |
+| GET | `/api/v1/admin/users?search=&limit=` | — | `{items: [{id, username, display_name, avatar}]}` for the access picker |
+
+### Tester access
+
+`POST .../access` is **idempotent**: ids already in the list are skipped, an
+empty `user_ids` is a no-op that answers the current payload, and a retried
+request is safe. Validation happens before any write, so one unknown id rejects
+the whole batch with `404 {"detail": "Unknown user ids: ..."}`. The unique
+constraint `(campaign_id, user_id)` also makes two concurrent administrators
+resolve to the stored list. `DELETE` removes one grant; a user who is not listed
+is **404**. Removing the last tester turns a published tower back into a public
+one.
+
+`GET /admin/users?search=` is the player picker: case-insensitive substring
+match over login, display name **and** email, ordered by login, at most
+`limit` (default 10, max 50) rows. Only identifiers are returned — the email is
+searchable but never echoed, so personal data stays in
+`GET /admin/statistics/users`, which is the place that already exposes it.
+Anonymous → 401, non-admin → 403.
 
 ### Cover image
 
@@ -306,8 +389,9 @@ Tab «КАМПАНИИ / TOWER RIFFS» (`app/static/admin/admin-campaigns.js`, p
 `#sectionCampaigns`):
 
 - create form: name + default bot difficulty (`EASY` / `NORMAL` / `HARD`,
-  submitted as `0` / `1` / `2`);
-- list table: name, default bot difficulty, song count, edit/delete;
+  submitted as `0` / `1` / `2`); new towers are created as **drafts**;
+- list table: name, status badge (`Черновик` / `Тестовая` / `Опубликована`),
+  tester count, default bot difficulty, song count, edit/delete;
 - editor: name, default bot difficulty (`Сложность по умолчанию` — applies to
   new stages), optional `Описание` (textarea, `PATCH` `description`, empty
   clears it), cover block (thumbnail preview or a placeholder, file input,
@@ -323,6 +407,17 @@ Tab «КАМПАНИИ / TOWER RIFFS» (`app/static/admin/admin-campaigns.js`, p
   up/down/remove, `SAVE` (`PATCH` metadata + reward + description when changed
   + `PUT` songs with the per-stage levels in the current order) and `DELETE`
   campaign.
+- **publication block** (`Публикация`): a `Опубликована` switch, the derived
+  status badge and the tester counter. The switch is an **immediate** action —
+  `PATCH {is_published}` on change, like the cover buttons, and never mixed with
+  the unsaved `SAVE` fields. A rejected request restores the switch.
+- **access block** (`Пользователи с доступом`): a debounced (300 ms, ≥ 2
+  characters) search field calling `GET /admin/users?search=`, a result row per
+  found account with `Добавить` (`POST .../access`), the current list with
+  `Удалить` (`DELETE .../access/{user_id}`), a `Выбрано: N` counter and the hint
+  that an empty list means "everyone after publication". Every change is
+  immediate and the editor re-renders from the response, so the badge always
+  matches the server.
 - the list row shows the reward character name under the campaign name.
 
 `GET /admin/songs` accepts `limit` up to **200** (raised from 100 for this

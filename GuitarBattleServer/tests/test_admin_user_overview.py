@@ -82,7 +82,7 @@ def seed_characters(client, db_session, admin_headers) -> dict[str, dict]:
 def create_tower(client, admin_headers, *, stage_count: int, name: str | None = None) -> dict:
     created = client.post(
         CAMPAIGNS_ADMIN,
-        json={"name": name or "Tower " + uuid.uuid4().hex[:8], "bot_level": 1},
+        json={"name": name or "Tower " + uuid.uuid4().hex[:8], "bot_level": 1, "is_published": True},
         headers=admin_headers,
     )
     assert created.status_code == 201, created.text

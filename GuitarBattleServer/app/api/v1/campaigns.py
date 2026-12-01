@@ -34,7 +34,7 @@ from app.api.v1.admin_site import (
     _write_upload,
 )
 from app.api.v1.admin_songs import require_admin
-from app.api.v1.auth import get_current_user
+from app.api.v1.auth import get_current_user, get_optional_current_user
 from app.config import settings
 from app.database import get_db
 from app.models.campaign import Campaign
@@ -43,6 +43,7 @@ from app.models.user import User
 from app.schemas.campaigns import (
     AdminCampaignItem,
     AdminCampaignListResponse,
+    CampaignAccessUpdate,
     CampaignCreate,
     CampaignListResponse,
     CampaignProgressListResponse,
@@ -56,6 +57,10 @@ from app.schemas.campaigns import (
 )
 from app.services.campaign_runs import StageResultError, submit_stage_result
 from app.services.campaigns import (
+    add_campaign_access,
+    campaign_access_counts,
+    campaign_access_users,
+    campaign_is_visible,
     campaign_progress_items,
     ensure_unique_name,
     get_campaign,
@@ -63,6 +68,7 @@ from app.services.campaigns import (
     list_campaigns,
     public_campaigns,
     record_campaign_progress,
+    remove_campaign_access,
     replace_campaign_songs,
     reset_campaign_progress,
     serialize_campaign,
@@ -82,15 +88,25 @@ COVER_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 
 
 @router.get("", response_model=CampaignListResponse, summary="List playable campaigns")
-def get_public_campaigns(db: Session = Depends(get_db)) -> CampaignListResponse:
-    """Anonymous list for the landing page and the desktop client.
+def get_public_campaigns(
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+) -> CampaignListResponse:
+    """List for the landing page and the desktop client.
+
+    The Bearer token is **optional**: the client sends it when a player is
+    signed in and the server then also returns *test* towers the account is on
+    the access list of. Without a token (or with an expired one) only published
+    towers with an empty access list are returned — a public read never answers
+    401. A broken token is treated as anonymous, exactly like the other public
+    endpoints.
 
     Only published songs are returned, and a campaign whose whole list is
-    unpublished is omitted until at least one song is published again. The
-    reward fields are additive: ``reward_character_id`` is the public integer
-    id, ``reward_character_name`` / ``reward_condition`` describe the unlock.
+    unpublished is omitted until at least one song is published again. Nothing
+    is cached: unpublishing a tower or changing its access list applies to the
+    next request.
     """
-    return CampaignListResponse(items=public_campaigns(db))
+    return CampaignListResponse(items=public_campaigns(db, current_user))
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +145,7 @@ def report_campaign_progress(
     ``unlocked_character`` (only on the transition) or ``already_owned``. A
     client cannot name a character: there is no field for it.
     """
-    campaign = _require_campaign(db, campaign_id)
+    campaign = _require_playable_campaign(db, campaign_id, current_user)
     return record_campaign_progress(db, current_user, campaign, payload.best_stage)
 
 
@@ -154,7 +170,7 @@ def reset_campaign_run(
     Idempotent; a player who never played the tower gets no row. Unknown
     campaign → 404.
     """
-    campaign = _require_campaign(db, campaign_id)
+    campaign = _require_playable_campaign(db, campaign_id, current_user)
     return reset_campaign_progress(db, current_user, campaign)
 
 
@@ -184,7 +200,7 @@ def report_stage_result(
     restart at stage 0 for its next run. A loss resets the run to stage 0 while
     ``completed_at`` and ``completion_count`` are kept.
     """
-    campaign = _require_campaign(db, campaign_id)
+    campaign = _require_playable_campaign(db, campaign_id, current_user)
     try:
         return submit_stage_result(db, current_user, campaign, position, payload)
     except StageResultError as exc:
@@ -200,9 +216,20 @@ def report_stage_result(
 def get_admin_campaigns(
     db: Session = Depends(get_db), _: User = Depends(require_admin)
 ) -> AdminCampaignListResponse:
+    """Every campaign with its publication status and tester count.
+
+    One grouped query fills ``access_count`` for the whole list, so the number
+    of queries does not grow with the number of towers. ``access_users`` is
+    ``null`` here: the editor loads the list with ``GET /admin/campaigns/{id}``.
+    """
+    counts = campaign_access_counts(db)
     return AdminCampaignListResponse(
         items=[
-            serialize_campaign(campaign, admin=True)
+            serialize_campaign(
+                campaign,
+                admin=True,
+                access_count=counts.get(campaign.id, 0),
+            )
             for campaign in list_campaigns(db)
         ]
     )
@@ -238,6 +265,8 @@ def create_campaign(
         reward_character_id=payload.reward_character_id,
         reward_condition=payload.reward_condition,
         description=payload.description,
+        # New towers are drafts unless the request publishes them explicitly.
+        is_published=payload.is_published,
     )
     db.add(campaign)
     try:
@@ -249,7 +278,7 @@ def create_campaign(
             detail="Campaign name already exists",
         ) from None
     db.refresh(campaign)
-    return serialize_campaign(campaign, admin=True)
+    return _admin_campaign_item(db, campaign)
 
 
 def _require_campaign(db: Session, campaign_id: UUID) -> Campaign:
@@ -259,6 +288,33 @@ def _require_campaign(db: Session, campaign_id: UUID) -> Campaign:
             status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found"
         )
     return campaign
+
+
+def _require_playable_campaign(
+    db: Session, campaign_id: UUID, user: User
+) -> Campaign:
+    """Campaign the player may play — a draft or foreign test tower is a 404.
+
+    The same answer is used for an id that does not exist, so a caller cannot
+    find out whether a closed tower exists by probing its id.
+    """
+    campaign = get_campaign(db, campaign_id)
+    if campaign is None or not campaign_is_visible(db, campaign.id, user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found"
+        )
+    return campaign
+
+
+def _admin_campaign_item(db: Session, campaign: Campaign) -> AdminCampaignItem:
+    """Admin payload of one tower, including its tester list."""
+    users = campaign_access_users(db, campaign.id)
+    return serialize_campaign(
+        campaign,
+        admin=True,
+        access_count=len(users),
+        access_users=users,
+    )
 
 
 def _campaign_cover_path(url: str | None) -> Path | None:
@@ -287,7 +343,7 @@ def get_admin_campaign(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> AdminCampaignItem:
-    return serialize_campaign(_require_campaign(db, campaign_id), admin=True)
+    return _admin_campaign_item(db, _require_campaign(db, campaign_id))
 
 
 @admin_router.patch(
@@ -302,19 +358,19 @@ def update_campaign(
     campaign = _require_campaign(db, campaign_id)
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
-        return serialize_campaign(campaign, admin=True)
+        return _admin_campaign_item(db, campaign)
 
-    # ``name`` and ``bot_level`` are NOT NULL: an explicit null is a 422, not a
-    # silent no-op (mirrors the song metadata endpoint). The reward fields are
-    # optional and ``null`` clears them.
+    # ``name``, ``bot_level`` and ``is_published`` are NOT NULL: an explicit null
+    # is a 422, not a silent no-op (mirrors the song metadata endpoint). The
+    # reward fields are optional and ``null`` clears them.
     if any(
         changes.get(key) is None
-        for key in ("name", "bot_level")
+        for key in ("name", "bot_level", "is_published")
         if key in changes
     ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Campaign name and bot_level cannot be null",
+            detail="Campaign name, bot_level and is_published cannot be null",
         )
 
     if "reward_character_id" in changes:
@@ -334,7 +390,7 @@ def update_campaign(
         ) from None
 
     refreshed = _require_campaign(db, campaign_id)
-    return serialize_campaign(refreshed, admin=True)
+    return _admin_campaign_item(db, refreshed)
 
 
 @admin_router.post(
@@ -399,7 +455,7 @@ async def upload_campaign_cover(
             raise
         # Remove the replaced local file only after the new URL is committed.
         _remove_media_file(previous_path)
-        return serialize_campaign(_require_campaign(db, campaign_id), admin=True)
+        return _admin_campaign_item(db, _require_campaign(db, campaign_id))
     finally:
         await file.close()
 
@@ -423,7 +479,7 @@ def delete_campaign_cover(
     campaign.cover_image_url = None
     db.commit()
     _remove_media_file(previous_path)
-    return serialize_campaign(_require_campaign(db, campaign_id), admin=True)
+    return _admin_campaign_item(db, _require_campaign(db, campaign_id))
 
 
 @admin_router.delete(
@@ -474,7 +530,7 @@ def put_campaign_songs(
     else:
         entries = legacy_campaign_entries(campaign, payload.song_ids or [])
     updated = replace_campaign_songs(db, campaign, entries)
-    return serialize_campaign(updated, admin=True)
+    return _admin_campaign_item(db, updated)
 
 
 @admin_router.patch(
@@ -496,5 +552,58 @@ def patch_campaign_song_level(
     """
     campaign = _require_campaign(db, campaign_id)
     updated = set_campaign_song_level(db, campaign, song_id, payload.bot_level)
-    return serialize_campaign(updated)
+    return _admin_campaign_item(db, updated)
+
+
+# ---------------------------------------------------------------------------
+# Tester access list
+# ---------------------------------------------------------------------------
+@admin_router.post(
+    "/{campaign_id}/access",
+    response_model=AdminCampaignItem,
+    summary="Grant access to a test campaign",
+)
+def add_campaign_access_route(
+    campaign_id: UUID,
+    payload: CampaignAccessUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminCampaignItem:
+    """Add accounts to the tester list and return the updated tower.
+
+    Fully idempotent: ids already in the list are skipped, and an empty
+    ``user_ids`` is a no-op that answers the current payload. An unknown id
+    rejects the **whole** request with 404 ``Unknown user ids: ...`` and nothing
+    is written, so a typo cannot half-apply a batch.
+
+    The effect is immediate: a published tower with a non-empty list stops being
+    public and starts being visible to exactly the listed accounts
+    (``status = "test"``). The returned ``access_users`` / ``access_count`` /
+    ``status`` reflect the stored state.
+    """
+    campaign = _require_campaign(db, campaign_id)
+    add_campaign_access(db, campaign, payload.user_ids)
+    return _admin_campaign_item(db, _require_campaign(db, campaign_id))
+
+
+@admin_router.delete(
+    "/{campaign_id}/access/{user_id}",
+    response_model=AdminCampaignItem,
+    summary="Revoke access to a test campaign",
+)
+def remove_campaign_access_route(
+    campaign_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminCampaignItem:
+    """Remove one account from the tester list and return the updated tower.
+
+    A user who is not listed → 404 ``User is not in the campaign access list``.
+    Removing the last tester turns the tower back into a public one
+    (``status = "published"``) while it stays published.
+    """
+    campaign = _require_campaign(db, campaign_id)
+    remove_campaign_access(db, campaign, user_id)
+    return _admin_campaign_item(db, _require_campaign(db, campaign_id))
 

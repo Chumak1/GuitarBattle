@@ -9,6 +9,14 @@
  * the number of added songs; the administrator can create as many campaigns as
  * needed.
  *
+ * Publication (migration 0038): every new tower is a draft. The "Опубликована"
+ * switch saves immediately (PATCH is_published) — like the cover buttons, it is
+ * a standalone action and is never mixed with the unsaved SAVE fields. The
+ * tester list is saved immediately too: POST/DELETE /access returns the updated
+ * tower, so the badge (Черновик / Тестовая / Опубликована) always matches the
+ * server. With an empty list a published tower is visible to everyone; with at
+ * least one row only those accounts can see and play it.
+ *
  * Kept separate from admin.js (songs) and admin-site.js (landing/builds): it
  * only needs the administrator JWT from sessionStorage and the shared helpers
  * exposed by admin.js.
@@ -26,7 +34,21 @@
     { value: 1, label: "NORMAL" },
     { value: 2, label: "HARD" },
   ];
+  //: Same wording as the server-derived ``status`` field.
+  const STATUS_LABELS = {
+    draft: "Черновик",
+    test: "Тестовая",
+    published: "Опубликована",
+  };
+  const STATUS_CLASSES = {
+    draft: "badge-draft",
+    test: "badge-test",
+    published: "badge-published",
+  };
   const SONG_PAGE_LIMIT = 200;
+  // Case-insensitive substring search over login, name and email (server side).
+  const ACCESS_SEARCH_MIN = 2;
+  const ACCESS_SEARCH_DEBOUNCE = 300;
   // Mirrors MAX_CAMPAIGN_COVER_BYTES on the server (2 MiB). Checked here first
   // so an oversized file is rejected without uploading it.
   const MAX_COVER_BYTES = 2 * 1024 * 1024;
@@ -40,6 +62,13 @@
     selectedId: null,
     draftSongs: [],
     original: null,
+    //: ``access_users`` of the open tower (server-provided, never guessed).
+    accessUsers: [],
+    accessResults: [],
+    accessSearched: false,
+    accessTimer: null,
+    accessRequestId: 0,
+    detailRequestId: 0,
   };
 
   const el = (id) => document.getElementById(id);
@@ -153,6 +182,20 @@
     return '<span class="badge-soft">' + escapeHtml(botLabel(level)) + "</span>";
   }
 
+  function campaignStatus(campaign) {
+    // The server derives the status; the check keeps an older admin API (before
+    // migration 0038) from rendering an empty badge.
+    if (campaign.status) return campaign.status;
+    return campaign.is_published ? "published" : "draft";
+  }
+
+  function statusBadge(campaign) {
+    const status = campaignStatus(campaign);
+    const css = STATUS_CLASSES[status] || "badge-empty";
+    const label = STATUS_LABELS[status] || status;
+    return '<span class="badge-soft ' + css + '">' + escapeHtml(label) + "</span>";
+  }
+
   function clampBotLevel(value, fallback) {
     const parsed = Number(value);
     return parsed === 0 || parsed === 1 || parsed === 2 ? parsed : Number(fallback);
@@ -236,6 +279,9 @@
     const reward = campaign.reward_character_name
       ? `<div class="song-slug text-truncate"><i class="bi bi-unlock me-1"></i>Награда: ${escapeHtml(campaign.reward_character_name)}</div>`
       : "";
+    const access = Number(campaign.access_count) > 0
+      ? `<div class="song-slug">Доступ: ${Number(campaign.access_count) || 0}</div>`
+      : "";
     return `
       <tr data-campaign-id="${id}">
         <td>
@@ -243,6 +289,7 @@
           <div class="song-slug text-truncate">${id}</div>
           ${reward}
         </td>
+        <td>${statusBadge(campaign)}${access}</td>
         <td>${botBadge(campaign.bot_level)}</td>
         <td>${Number(campaign.song_count) || 0}</td>
         <td class="d-none d-lg-table-cell text-secondary">${formatDate(campaign.updated_at)}</td>
@@ -319,6 +366,103 @@
     `;
   }
 
+  /* ---------- publication and tester access ---------- */
+
+  function renderPublication(campaign) {
+    const checkbox = el("campaignEditPublished");
+    if (checkbox) checkbox.checked = !!campaign.is_published;
+    const status = campaignStatus(campaign);
+    const badge = el("campaignEditStatus");
+    if (badge) {
+      badge.textContent = STATUS_LABELS[status] || status;
+      badge.className = "badge-soft " + (STATUS_CLASSES[status] || "badge-empty");
+    }
+    const count = el("campaignEditAccessCount");
+    if (count) {
+      // Server value, so the badge is right even before the detail request
+      // returns; the list below is filled by that request.
+      const total = Number(campaign.access_count);
+      count.textContent = "Доступ: " + (Number.isFinite(total) ? total : state.accessUsers.length);
+    }
+    const selected = el("campaignAccessSelectedCount");
+    if (selected) selected.textContent = "Выбрано: " + state.accessUsers.length;
+  }
+
+  function accessRow(user) {
+    const id = escapeHtml(user.id);
+    const avatar = user.avatar
+      ? `<img class="campaign-access-avatar" src="${escapeHtml(user.avatar)}" alt="">`
+      : "";
+    return `
+      <li class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2"
+          data-access-user="${id}">
+        <div class="d-flex align-items-center gap-3 min-w-0">
+          ${avatar}
+          <div class="min-w-0">
+            <div class="fw-semibold text-truncate">${escapeHtml(user.display_name || user.username)}</div>
+            <div class="song-slug text-truncate">${escapeHtml(user.username)}</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-access-remove="${id}">
+          <i class="bi bi-person-dash me-1"></i>Удалить
+        </button>
+      </li>
+    `;
+  }
+
+  function accessResultRow(user) {
+    const id = escapeHtml(user.id);
+    return `
+      <li class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2"
+          data-access-result="${id}">
+        <div class="min-w-0">
+          <div class="fw-semibold text-truncate">${escapeHtml(user.display_name || user.username)}</div>
+          <div class="song-slug text-truncate">${escapeHtml(user.username)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-light" data-access-add="${id}">
+          <i class="bi bi-person-plus me-1"></i>Добавить
+        </button>
+      </li>
+    `;
+  }
+
+  function renderAccessResults() {
+    const holder = el("campaignAccessResults");
+    if (!holder) return;
+    const listed = new Set(state.accessUsers.map((user) => String(user.id)));
+    const visible = state.accessResults.filter((user) => !listed.has(String(user.id)));
+    if (!state.accessSearched) {
+      holder.innerHTML = "";
+      return;
+    }
+    if (!visible.length) {
+      holder.innerHTML =
+        '<p class="form-hint mb-0">Совпадений нет или все найденные игроки уже в списке.</p>';
+      return;
+    }
+    holder.innerHTML = visible.map(accessResultRow).join("");
+  }
+
+  function renderAccess() {
+    const list = el("campaignAccessList");
+    if (list) {
+      list.innerHTML = state.accessUsers.map(accessRow).join("");
+    }
+    const empty = el("campaignAccessEmpty");
+    if (empty) empty.hidden = state.accessUsers.length > 0;
+    renderAccessResults();
+  }
+
+  function resetAccessSearch() {
+    if (state.accessTimer) clearTimeout(state.accessTimer);
+    state.accessTimer = null;
+    state.accessResults = [];
+    state.accessSearched = false;
+    state.accessRequestId += 1;
+    const input = el("campaignAccessSearch");
+    if (input) input.value = "";
+  }
+
   function renderEditor() {
     const editor = el("campaignEditor");
     if (!editor) return;
@@ -326,9 +470,11 @@
     editor.hidden = !campaign;
     if (!campaign) return;
 
+    renderPublication(campaign);
+    renderAccess();
+
     const title = el("campaignEditorTitle");
     if (title) title.textContent = campaign.name;
-
     const rewardSelect = el("campaignRewardCharacter");
     if (rewardSelect) populateRewardSelect(rewardSelect, campaign.reward_character_id);
 
@@ -368,7 +514,14 @@
       reward_condition: campaign.reward_condition || null,
       description: campaign.description || null,
       cover_image_url: campaign.cover_image_url || null,
+      is_published: !!campaign.is_published,
     };
+    // The collection response carries only ``access_count``; the editor always
+    // reloads the tower so the tester list comes from the server.
+    state.accessUsers = Array.isArray(campaign.access_users)
+      ? campaign.access_users.slice()
+      : [];
+    resetAccessSearch();
     state.draftSongs = (campaign.songs || [])
       .slice()
       .sort((a, b) => a.position - b.position)
@@ -400,12 +553,17 @@
     showAlert("campaignEditorAlert", "");
     renderEditor();
     el("campaignEditor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // Refresh the access list (and the derived status) from the detail route.
+    loadCampaignDetail(state.selectedId);
   }
 
   function closeEditor() {
     state.selectedId = null;
     state.original = null;
     state.draftSongs = [];
+    state.detailRequestId += 1;
+    resetAccessSearch();
+    state.accessUsers = [];
     renderEditor();
   }
 
@@ -433,7 +591,7 @@
     const body = el("campaignsBody");
     if (body && !state.loaded) {
       body.innerHTML =
-        '<tr><td colspan="5" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>';
+        '<tr><td colspan="6" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>';
     }
     try {
       const [data] = await Promise.all([api("/admin/campaigns"), loadSongs(), loadCharacters()]);
@@ -450,6 +608,20 @@
     } catch (error) {
       if (requestId !== state.requestId) return;
       showAlert("campaignsAlert", errorText(error));
+    }
+  }
+
+  async function loadCampaignDetail(id) {
+    const requestId = ++state.detailRequestId;
+    try {
+      const data = await api("/admin/campaigns/" + encodeURIComponent(id));
+      if (requestId !== state.detailRequestId) return;
+      if (String(state.selectedId) !== String(id)) return;
+      applySavedCampaign(data);
+    } catch (error) {
+      if (requestId !== state.detailRequestId) return;
+      if (error && error.status === 404) return;
+      showAlert("campaignEditorAlert", errorText(error));
     }
   }
 
@@ -493,7 +665,7 @@
       if (conditionInput) conditionInput.placeholder = "Complete Tower riffs";
       await refresh();
       openEditor(campaign.id);
-      toast("Кампания создана. Добавьте песни.");
+      toast("Кампания создана как черновик. Добавьте песни и включите «Опубликована».");
     } catch (error) {
       showAlert("campaignsAlert", errorText(error));
     } finally {
@@ -572,16 +744,125 @@
     );
     if (index >= 0) state.campaigns[index] = saved;
     if (String(state.selectedId) === String(saved.id)) {
+      // The detail responses always carry the tester list; the collection only
+      // carries the count, so an absent array keeps what the editor already has.
+      if (Array.isArray(saved.access_users)) {
+        state.accessUsers = saved.access_users.slice();
+      }
       // Keep the unsaved stage draft and text inputs; only the server-owned
-      // cover URL and the saved description baseline change.
+      // fields (cover, description, publication) change.
       state.original = {
         ...(state.original || {}),
         description: saved.description || null,
         cover_image_url: saved.cover_image_url || null,
+        is_published: !!saved.is_published,
       };
       renderEditor();
     }
     renderList();
+  }
+
+  async function togglePublished(event) {
+    if (!state.selectedId) return;
+    const checkbox = event.target;
+    const id = state.selectedId;
+    const published = !!checkbox.checked;
+    checkbox.disabled = true;
+    showAlert("campaignEditorAlert", "");
+    try {
+      const saved = await api("/admin/campaigns/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: { is_published: published },
+      });
+      applySavedCampaign(saved);
+      toast(
+        published
+          ? "Башня опубликована."
+          : "Башня снята с публикации и скрыта от игроков.",
+      );
+    } catch (error) {
+      // Never leave the switch showing a state the server rejected.
+      const campaign = findCampaign(id);
+      if (campaign) checkbox.checked = !!campaign.is_published;
+      showAlert("campaignEditorAlert", errorText(error));
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
+  function scheduleAccessSearch() {
+    const input = el("campaignAccessSearch");
+    if (!input) return;
+    const term = input.value.trim();
+    if (state.accessTimer) clearTimeout(state.accessTimer);
+    state.accessTimer = null;
+    if (term.length < ACCESS_SEARCH_MIN) {
+      state.accessResults = [];
+      state.accessSearched = false;
+      renderAccessResults();
+      return;
+    }
+    // Debounced so typing a login issues one request, not one per keystroke.
+    state.accessTimer = setTimeout(() => {
+      state.accessTimer = null;
+      runAccessSearch(term);
+    }, ACCESS_SEARCH_DEBOUNCE);
+  }
+
+  async function runAccessSearch(term) {
+    const requestId = ++state.accessRequestId;
+    try {
+      const data = await api(
+        "/admin/users?search=" + encodeURIComponent(term) + "&limit=8",
+      );
+      if (requestId !== state.accessRequestId) return;
+      state.accessResults = (data && data.items) || [];
+      state.accessSearched = true;
+      renderAccessResults();
+    } catch (error) {
+      if (requestId !== state.accessRequestId) return;
+      showAlert("campaignEditorAlert", errorText(error));
+    }
+  }
+
+  async function addCampaignAccess(userId) {
+    if (!state.selectedId) return;
+    if (state.accessUsers.some((user) => String(user.id) === String(userId))) return;
+    showAlert("campaignEditorAlert", "");
+    try {
+      const saved = await api(
+        "/admin/campaigns/" + encodeURIComponent(state.selectedId) + "/access",
+        { method: "POST", body: { user_ids: [userId] } },
+      );
+      applySavedCampaign(saved);
+      // The picked account is now in the list, so the search is effectively done.
+      resetAccessSearch();
+      renderEditor();
+      toast("Доступ выдан.");
+    } catch (error) {
+      showAlert("campaignEditorAlert", errorText(error));
+    }
+  }
+
+  async function removeCampaignAccess(userId) {
+    if (!state.selectedId) return;
+    const user = state.accessUsers.find((item) => String(item.id) === String(userId));
+    const label = user ? user.display_name || user.username : "игрока";
+    if (!window.confirm(`Убрать доступ игрока «${label}»?`)) return;
+    showAlert("campaignEditorAlert", "");
+    try {
+      const saved = await api(
+        "/admin/campaigns/" +
+          encodeURIComponent(state.selectedId) +
+          "/access/" +
+          encodeURIComponent(userId),
+        { method: "DELETE" },
+      );
+      applySavedCampaign(saved);
+      toast("Доступ отозван.");
+    } catch (error) {
+      showAlert("campaignEditorAlert", errorText(error));
+    }
   }
 
   async function uploadCover() {
@@ -722,6 +1003,18 @@
     el("campaignEditorClose")?.addEventListener("click", closeEditor);
     el("campaignCoverUpload")?.addEventListener("click", uploadCover);
     el("campaignCoverRemove")?.addEventListener("click", removeCover);
+    // Publication and the tester list save immediately: they are independent
+    // actions, so they are never mixed with the unsaved SAVE fields.
+    el("campaignEditPublished")?.addEventListener("change", togglePublished);
+    el("campaignAccessSearch")?.addEventListener("input", scheduleAccessSearch);
+    el("campaignAccessResults")?.addEventListener("click", (event) => {
+      const add = event.target.closest("[data-access-add]");
+      if (add) addCampaignAccess(add.getAttribute("data-access-add"));
+    });
+    el("campaignAccessList")?.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-access-remove]");
+      if (remove) removeCampaignAccess(remove.getAttribute("data-access-remove"));
+    });
     el("campaignSongAdd")?.addEventListener("click", addStage);
     el("campaignsBody")?.addEventListener("click", (event) => {
       const edit = event.target.closest("[data-campaign-edit]");

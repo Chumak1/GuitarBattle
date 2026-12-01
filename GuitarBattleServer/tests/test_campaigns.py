@@ -38,6 +38,13 @@ CAMPAIGN_KEYS = {
     "created_at",
     "updated_at",
 }
+#: Extra keys of the admin payload only (see ``AdminCampaignItem``).
+ADMIN_CAMPAIGN_KEYS = CAMPAIGN_KEYS | {
+    "is_published",
+    "status",
+    "access_count",
+    "access_users",
+}
 SONG_KEYS = {
     "song_id",
     "slug",
@@ -49,10 +56,23 @@ SONG_KEYS = {
 }
 
 
-def _create(client, admin_user, *, name: str = "Tower riff", bot_level: int = 1):
+def _create(
+    client,
+    admin_user,
+    *,
+    name: str = "Tower riff",
+    bot_level: int = 1,
+    publish: bool = True,
+):
+    """Create a tower; published by default so the public assertions see it.
+
+    Since migration 0038 every new tower is a draft, so a test that expects it
+    on ``GET /campaigns`` has to publish it (``publish=False`` keeps it a
+    draft, which the access tests use).
+    """
     return client.post(
         ADMIN,
-        json={"name": name, "bot_level": bot_level},
+        json={"name": name, "bot_level": bot_level, "is_published": publish},
         headers=admin_user["headers"],
     )
 
@@ -121,11 +141,15 @@ def test_campaign_crud_roundtrip(db_client, admin_user):
 
     assert created.status_code == 201, created.text
     campaign = created.json()
-    assert set(campaign) == CAMPAIGN_KEYS
+    assert set(campaign) == ADMIN_CAMPAIGN_KEYS
     assert campaign["name"] == "Tower riff"  # trimmed
     assert campaign["bot_level"] == 2
     assert campaign["song_count"] == 0
     assert campaign["songs"] == []
+    assert campaign["is_published"] is True
+    assert campaign["status"] == "published"
+    assert campaign["access_count"] == 0
+    assert campaign["access_users"] == []
     assert campaign["created_at"]
     assert campaign["updated_at"]
 
@@ -671,13 +695,28 @@ def test_admin_campaigns_tab_markup():
         "campaignSongsList",
         "campaignSave",
         "campaignDelete",
+        # Publication and tester access (migration 0038).
+        "campaignEditPublished",
+        "campaignEditStatus",
+        "campaignEditAccessCount",
+        "campaignAccessSearch",
+        "campaignAccessResults",
+        "campaignAccessList",
+        "campaignAccessEmpty",
+        "campaignAccessSelectedCount",
     ):
         assert f'id="{element_id}"' in html, element_id
     assert "EASY" in html and "NORMAL" in html and "HARD" in html
+    assert "Опубликована" in html
+    assert "Пользователи с доступом" in html
     assert "admin-campaigns.js" in html
 
     script = (admin_dir / "admin-campaigns.js").read_text(encoding="utf-8")
     assert "/admin/campaigns" in script
+    assert "/admin/users?search=" in script
+    assert "/access" in script
+    assert "is_published" in script
+    assert "Черновик" in script and "Тестовая" in script
     assert "SONG_PAGE_LIMIT = 200" in script
     assert "bot_level" in script
     assert "data-stage-level" in script

@@ -40,7 +40,11 @@ def create_campaign(client, admin_headers, *, song_count: int) -> dict:
 
     created = client.post(
         CAMPAIGNS_ADMIN,
-        json={"name": "Reset tower " + uuid.uuid4().hex[:8], "bot_level": 1},
+        json={
+            "name": "Reset tower " + uuid.uuid4().hex[:8],
+            "bot_level": 1,
+            "is_published": True,
+        },
         headers=admin_headers,
     )
     assert created.status_code == 201, created.text

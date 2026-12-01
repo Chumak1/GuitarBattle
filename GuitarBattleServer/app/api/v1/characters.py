@@ -9,7 +9,10 @@ choices before signing in and downloads the spritesheets from
 every character, but only starter characters are marked ``unlocked``. A signed-in
 request also sees everything in its ``user_characters`` collection unlocked, and
 each character carries the tower that rewards it (``unlock_campaign_id`` /
-``unlock_campaign_name``) plus the human-readable ``unlock_condition``.
+``unlock_campaign_name``) plus the human-readable ``unlock_condition``. A tower
+the caller cannot play (a draft, or a test tower without this account) is not
+advertised here either: the reward fields stay ``null`` instead of leaking the
+name of a closed tower.
 
 The response is a bare JSON array, ordered by ``name``. ``id`` is the stable
 integer ``UiCharacter.public_id`` — the internal primary key remains a UUID and
@@ -30,13 +33,21 @@ from app.models.gameplay_visuals import UiCharacter
 from app.models.user import User
 from app.schemas.gameplay_visuals import PublicCharacterResponse
 from app.services.characters import owned_character_ids
+from app.services.campaigns import campaign_visibility_clause
 from app.services.gameplay_media import character_sheet_url
 
 router = APIRouter(prefix="/characters", tags=["characters"])
 
 
-def _reward_map(db: Session) -> dict[UUID, tuple[UUID, str, str]]:
-    """Reward character id -> (campaign id, campaign name, condition text)."""
+def _reward_map(
+    db: Session, current_user: User | None
+) -> dict[UUID, tuple[UUID, str, str]]:
+    """Reward character id -> (campaign id, campaign name, condition text).
+
+    Only towers the caller can play are considered: a draft or a test tower the
+    account is not listed for must not be advertised through the reward text of
+    its character, exactly like ``GET /campaigns`` hides the tower itself.
+    """
     rows = db.execute(
         select(
             Campaign.id,
@@ -44,7 +55,10 @@ def _reward_map(db: Session) -> dict[UUID, tuple[UUID, str, str]]:
             Campaign.reward_character_id,
             Campaign.reward_condition,
         )
-        .where(Campaign.reward_character_id.is_not(None))
+        .where(
+            Campaign.reward_character_id.is_not(None),
+            campaign_visibility_clause(current_user),
+        )
         .order_by(Campaign.name.asc(), Campaign.id.asc())
     ).all()
 
@@ -71,7 +85,7 @@ def list_characters(
     ).all()
 
     owned = owned_character_ids(db, current_user) if current_user is not None else set()
-    rewards = _reward_map(db)
+    rewards = _reward_map(db, current_user)
 
     result: list[PublicCharacterResponse] = []
     for character in characters:
