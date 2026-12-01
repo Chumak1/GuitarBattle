@@ -376,6 +376,42 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                   juce::roundToInt(x - noteRadius),
                   juce::roundToInt(y - noteRadius));
 
+    // A bend is drawn as an arrow above the fret digit plus the interval, so
+    // the player sees what the chart asks for before the note arrives.
+    if (note.hasBend())
+    {
+        const auto bendColour = isPast ? colour.withAlpha(0.35f) : UiColors::accent;
+
+        const float fromY = y - noteRadius - 1.5f;
+        const float toY = fromY - juce::jmax(9.0f, noteRadius * 1.1f);
+
+        g.setColour(bendColour);
+        g.drawLine(x, fromY, x, toY + 3.0f, 1.6f);
+
+        juce::Path head;
+        head.addTriangle(x - 3.2f, toY + 3.4f,
+                         x + 3.2f, toY + 3.4f,
+                         x, toY);
+        g.fillPath(head);
+
+        juce::String interval;
+        const double semitones = note.bendSemitones;
+
+        if (semitones < 1.0)
+            interval = "1/2";
+        else if (semitones < 1.5)
+            interval = "1";
+        else if (semitones < 2.0)
+            interval = "1 1/2";
+        else
+            interval = juce::String(juce::roundToInt(semitones));
+
+        g.setFont(GameUi::heading(juce::jmax(9.0f, noteRadius * 0.85f)));
+        g.drawText(interval,
+                   juce::Rectangle<float>(x + 5.0f, toY - 5.0f, 34.0f, 12.0f),
+                   juce::Justification::centredLeft, false);
+    }
+
     if (note.durationBeats > 0.25)
     {
         const float durationWidth = static_cast<float>(note.durationBeats * pixelsPerBeat);

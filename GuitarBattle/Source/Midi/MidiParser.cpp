@@ -1,4 +1,5 @@
 ﻿#include <functional>
+#include <array>
 #include "MidiParser.h"
 
 namespace
@@ -462,9 +463,25 @@ void MidiParser::processTrack(
     {
         int midiNote = 0;
         double startBeat = 0.0;
+        int channel = 1;
+        // Pitch-wheel position (in semitones) when the note started, and the
+        // highest position seen while it sounded. A Guitar Pro bend arrives as
+        // a ramp of pitch-wheel events, so the peak names the bend target.
+        double startBend = 0.0;
+        double peakBend = 0.0;
+        double peakBendBeat = 0.0;
     };
 
     std::vector<ActiveNote> activeNotes;
+
+    // Per-channel pitch-wheel state. 2 semitones is the General MIDI default;
+    // a file may widen it with RPN 0,0 (pitch-bend sensitivity).
+    std::array<double, 16> channelBend{};
+    std::array<double, 16> bendRange{};
+    bendRange.fill(2.0);
+
+    int rpnMsb = -1;
+    int rpnLsb = -1;
 
     const int numEvents =
         sequence.getNumEvents();
@@ -485,6 +502,48 @@ void MidiParser::processTrack(
         const double time =
             message.getTimeStamp();
 
+        const int channel = juce::jlimit(1, 16, message.getChannel());
+        const auto channelIndex = static_cast<size_t>(channel - 1);
+
+        // A pitch wheel moves every sounding note of the channel: the chart
+        // bends the string, not one event.
+        if (message.isPitchWheel())
+        {
+            const double normalized =
+                (static_cast<double>(message.getPitchWheelValue()) - 8192.0) / 8192.0;
+            const double breakingRange = bendRange[channelIndex];
+            channelBend[channelIndex] = normalized * breakingRange;
+
+            for (auto& active : activeNotes)
+            {
+                if (active.channel != channel)
+                    continue;
+
+                if (std::abs(channelBend[channelIndex]) > std::abs(active.peakBend))
+                {
+                    active.peakBend = channelBend[channelIndex];
+                    active.peakBendBeat = time / ticksPerQuarterNote;
+                }
+            }
+
+            continue;
+        }
+
+        // RPN 0,0 sets the bend sensitivity; some editors write 12 or 24
+        // semitones for whammy-heavy tracks.
+        if (message.isController())
+        {
+            const int controller = message.getControllerNumber();
+            const int value = message.getControllerValue();
+
+            if (controller == 101) rpnMsb = value;
+            else if (controller == 100) rpnLsb = value;
+            else if (controller == 6 && rpnMsb == 0 && rpnLsb == 0)
+                bendRange[channelIndex] = juce::jlimit(1.0, 24.0, static_cast<double>(value));
+
+            continue;
+        }
+
         if (message.isNoteOn() &&
             message.getVelocity() > 0)
         {
@@ -495,6 +554,11 @@ void MidiParser::processTrack(
 
             active.startBeat =
                 time / ticksPerQuarterNote;
+
+            active.channel = channel;
+            active.startBend = channelBend[channelIndex];
+            active.peakBend = active.startBend;
+            active.peakBendBeat = active.startBeat;
 
             activeNotes.push_back(active);
         }
@@ -508,7 +572,8 @@ void MidiParser::processTrack(
                 j >= 0;
                 --j)
             {
-                if (activeNotes[j].midiNote == midiNote)
+                if (activeNotes[j].midiNote == midiNote
+                    && activeNotes[j].channel == channel)
                 {
                     const auto active =
                         activeNotes[j];
@@ -532,10 +597,31 @@ void MidiParser::processTrack(
                     note.startBeat = active.startBeat;
                     note.durationBeats = durationBeats;
 
+                    // A pre-bent note (the wheel was already up at note-on) is
+                    // written at its bent pitch; a normal bend climbs from the
+                    // written note to the peak.
+                    if (active.startBend >= 0.5)
+                    {
+                        note.bendSemitones = active.startBend;
+                        note.bendReachBeats = 0.0;
+                    }
+                    else
+                    {
+                        const double peak = active.peakBend - active.startBend;
+
+                        if (peak >= 0.5)
+                        {
+                            note.bendSemitones = peak;
+                            note.bendReachBeats = juce::jmax(
+                                0.0, active.peakBendBeat - active.startBeat);
+                        }
+                    }
+
                     outputNotes.push_back(note);
 
                     activeNotes.erase(
                         activeNotes.begin() + j);
+
 
                     break;
                 }

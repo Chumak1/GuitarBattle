@@ -187,10 +187,19 @@ void MainComponent::evaluatePracticeNote()
     if (pitch <= minDetectedPitchHz || pitch > maxDetectedPitchHz)
         return;
 
-    const int expectedMidi = notes[static_cast<size_t>(index)].midiNote;
+    const auto& expected = notes[static_cast<size_t>(index)];
+    const int expectedMidi = expected.midiNote;
     const int detectedMidi = pitchDetector.frequencyToMidi(pitch);
 
-    if (detectedMidi == expectedMidi)
+    // Practice accepts a bent note on either end of the pull: the written
+    // note or the bent target, so a half-finished bend does not stop the
+    // transport while the player is learning it.
+    const int bendTargetMidi = expected.hasBend()
+        ? juce::jlimit(0, 127,
+                       expectedMidi + juce::roundToInt(expected.bendSemitones))
+        : expectedMidi;
+
+    if (detectedMidi == expectedMidi || detectedMidi == bendTargetMidi)
     {
         advancePracticeTarget(index);
         return;

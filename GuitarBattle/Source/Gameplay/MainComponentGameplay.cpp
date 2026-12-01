@@ -1484,17 +1484,28 @@ juce::Range<double> MainComponent::getPitchAnalysisRange() const
         if (targetIndex >= 0
             && targetIndex < static_cast<int>(midiNotes.size()))
         {
-            const double targetFrequency =
-                juce::MidiMessage::getMidiNoteInHertz(
-                    midiNotes[static_cast<size_t>(targetIndex)].midiNote);
+            const auto& targetNote = midiNotes[static_cast<size_t>(targetIndex)];
+
+            const double baseFrequency =
+                juce::MidiMessage::getMidiNoteInHertz(targetNote.midiNote);
+
+            // A bend moves the sounding pitch above the written note: the
+            // window has to see both ends of the pull, otherwise the detector
+            // can never confirm the bent target.
+            const double bentFrequency = targetNote.hasBend()
+                ? baseFrequency * std::pow(2.0, targetNote.bendSemitones / 12.0)
+                : baseFrequency;
+
+            const double highestFrequency = juce::jmax(baseFrequency, bentFrequency);
+            const double lowestFrequency = juce::jmin(baseFrequency, bentFrequency);
 
             // High frets on the first two strings go above the default 700 Hz
             // ceiling. A window around the target keeps them detectable while
             // avoiding octave errors on the low strings.
-            if (targetFrequency > 600.0)
+            if (highestFrequency > 600.0)
             {
-                minFrequency = juce::jmax(30.0, targetFrequency * 0.75);
-                maxFrequency = juce::jmin(1500.0, targetFrequency * 1.35);
+                minFrequency = juce::jmax(30.0, lowestFrequency * 0.75);
+                maxFrequency = juce::jmin(1500.0, highestFrequency * 1.35);
             }
         }
     }

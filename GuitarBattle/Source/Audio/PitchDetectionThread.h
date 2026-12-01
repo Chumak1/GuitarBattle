@@ -743,6 +743,9 @@ public:
                                 != MainComponent::GameState::Playing
                                 || owner.countInActive.load(std::memory_order_acquire))
                             {
+                                pendingBendIndex = -1;
+                                pendingBendReachedAt = 0;
+
                                 juce::MessageManager::callAsync(
                                     [this, pitch]
                                     {
@@ -777,6 +780,119 @@ public:
                             if (owner.practiceActive.load(std::memory_order_relaxed))
                             {
                                 owner.practiceLastPitch.store(pitch, std::memory_order_relaxed);
+                                continue;
+                            }
+
+                            //==================================================
+                            // Bend phase
+                            //
+                            // The onset of a bent note already matched the base
+                            // pitch. The target stays pending until the pitch
+                            // reaches the bent note (70 cents) and holds for a
+                            // few frames. A new onset must not steal the target
+                            // while the player is still pulling the string.
+                            if (pendingBendIndex >= 0)
+                            {
+                                const auto bendSample =
+                                    owner.pitchAnalysisStartSample2.load(
+                                        std::memory_order_relaxed);
+                                const bool bendPitched =
+                                    pitch > MainComponent::minDetectedPitchHz
+                                    && pitch <= MainComponent::maxDetectedPitchHz;
+
+                                if (bendPitched && pendingBendTargetFrequency > 0.0)
+                                {
+                                    const double cents = 1200.0 * std::log2(
+                                        pitch / pendingBendTargetFrequency);
+
+                                    if (std::abs(cents) <= 70.0)
+                                    {
+                                        if (pendingBendReachedAt == 0)
+                                            pendingBendReachedAt = bendSample;
+                                        else if (bendSample - pendingBendReachedAt
+                                                 >= static_cast<std::uint64_t>(sampleRate * 0.05))
+                                        {
+                                            if (owner.gameSession.resolveTarget(pendingBendIndex))
+                                            {
+                                                const auto& bendNote =
+                                                    owner.gameSession.getMidiNotes()[
+                                                        static_cast<size_t>(pendingBendIndex)];
+                                                const int bendTargetMidi = juce::jlimit(
+                                                    0, 127,
+                                                    bendNote.midiNote
+                                                        + juce::roundToInt(bendNote.bendSemitones));
+
+                                                const auto evaluation =
+                                                    GameplayEngine::evaluateNote(
+                                                        bendTargetMidi,
+                                                        bendTargetMidi,
+                                                        pendingBendTargetFrequency,
+                                                        pendingBendTimingMs,
+                                                        owner.difficulty,
+                                                        owner.speedPercent,
+                                                        owner.songLevel.load(std::memory_order_relaxed));
+
+                                                owner.onDuelNoteResolved(
+                                                    pendingBendIndex,
+                                                    static_cast<int>(
+                                                        evaluation.scoringResult.note.quality));
+
+                                                const int newScore = owner.gameplayStats.recordHit(
+                                                    evaluation.scoringResult.score,
+                                                    evaluation.scoringResult.note.quality);
+
+                                                owner.gameplayStats.recordTiming(pendingBendTimingMs);
+                                                owner.gameSession.setTargetHit(true);
+                                                owner.gameSession.setLastHitSample(bendSample);
+
+                                                juce::MessageManager::callAsync([this, newScore]
+                                                {
+                                                    owner.gameSessionLabel.setText(
+                                                        juce::String(newScore),
+                                                        juce::dontSendNotification);
+                                                    owner.showHitFeedback("BEND HIT", 1);
+                                                });
+
+                                                owner.advanceTarget();
+                                            }
+
+                                            pendingBendIndex = -1;
+                                            pendingBendReachedAt = 0;
+                                            continue;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        pendingBendReachedAt = 0;
+                                    }
+                                }
+
+                                if (pendingBendIndex >= 0
+                                    && bendSample > pendingBendDeadlineSample)
+                                {
+                                    if (owner.gameSession.resolveTarget(pendingBendIndex))
+                                    {
+                                        owner.onDuelNoteResolved(
+                                            pendingBendIndex,
+                                            static_cast<int>(HitQuality::Miss));
+
+                                        owner.gameplayStats.recordMiss();
+                                        owner.gameSession.setTargetHit(true);
+
+                                        juce::MessageManager::callAsync([this]
+                                        {
+                                            owner.showHitFeedback("NO BEND", 4);
+                                        });
+
+                                        owner.advanceTarget();
+                                    }
+
+                                    pendingBendIndex = -1;
+                                    pendingBendReachedAt = 0;
+                                    continue;
+                                }
+
+                                // Still pulling the string: hold the target.
                                 continue;
                             }
 
@@ -990,6 +1106,19 @@ public:
                                     const int targetMidi =
                                         target.midiNote;
 
+                                    // A pre-bend is written at the bent pitch:
+                                    // the string is already pulled before the
+                                    // attack, so the bent note itself matches.
+                                    const bool preBend = target.hasBend()
+                                        && target.bendReachBeats <= 0.01;
+
+                                    const int matchMidi = preBend
+                                        ? juce::jlimit(
+                                            0, 127,
+                                            targetMidi
+                                                + juce::roundToInt(target.bendSemitones))
+                                        : targetMidi;
+
                                     const int detectedMidi =
                                         owner.pitchDetector.frequencyToMidi(
                                             scorePitch);
@@ -1022,7 +1151,7 @@ public:
 
                                     const auto noteEvaluation =
                                         GameplayEngine::evaluateNote(
-                                            targetMidi,
+                                            matchMidi,
                                             detectedMidi,
                                             scorePitch,
                                             timingErrorMs,
@@ -1136,7 +1265,27 @@ public:
                                         //==================================================
                                         // CORRECT NOTE + CORRECT TIMING
 
-                                        if (owner.gameSession.resolveTarget(
+                                        // A bent note is right on the base
+                                        // pitch; the pull itself is checked for
+                                        // the next ~0.9 s (see the bend phase at
+                                        // the top of the game-mode block).
+                                        if (target.hasBend() && ! preBend)
+                                        {
+                                            pendingBendIndex = currentTargetIndex;
+                                            pendingBendTimingMs = timingErrorMs;
+                                            pendingBendTargetFrequency =
+                                                juce::MidiMessage::getMidiNoteInHertz(targetMidi)
+                                                * std::pow(2.0, target.bendSemitones / 12.0);
+                                            pendingBendReachedAt = 0;
+                                            pendingBendDeadlineSample = scoreOnset
+                                                + static_cast<std::uint64_t>(sampleRate * 0.9);
+
+                                            juce::MessageManager::callAsync([this]
+                                            {
+                                                owner.showHitFeedback("BEND UP", 3);
+                                            });
+                                        }
+                                        else if (owner.gameSession.resolveTarget(
                                             currentTargetIndex))
                                         {
                                             //==============================================
@@ -1466,4 +1615,12 @@ private:
     bool pendingScore = false;
     std::uint64_t pendingScoreOnset = 0;
     double pendingScorePitch = 0.0;
+
+    // Bend phase: -1 = idle. The onset of a bent note matched the base pitch
+    // and the target waits for the string to reach the bent note.
+    int pendingBendIndex = -1;
+    std::uint64_t pendingBendDeadlineSample = 0;
+    std::uint64_t pendingBendReachedAt = 0;
+    double pendingBendTargetFrequency = 0.0;
+    double pendingBendTimingMs = 0.0;
 };
