@@ -263,11 +263,16 @@ void MainComponent::refreshServerCampaigns (bool silent)
             self->serverCampaigns = std::move (parsed);
 
             // The tower grid is a progression, so it reads easiest first. The
-            // admin's order breaks ties inside the same difficulty tier.
+            // admin's order breaks ties inside the same difficulty tier. Elite
+            // towers lead the grid whatever their difficulty: they are the
+            // featured releases.
             std::stable_sort (self->serverCampaigns.begin(),
                               self->serverCampaigns.end(),
                               [] (const CampaignView& a, const CampaignView& b)
                               {
+                                  if (a.isElite != b.isElite)
+                                      return a.isElite;
+
                                   return a.botLevel < b.botLevel;
                               });
 
