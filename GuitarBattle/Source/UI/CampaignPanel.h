@@ -27,6 +27,11 @@ struct CampaignView
     juce::String name;
     juce::String description;      // admin text, additive on the server
     int botLevel = 1;              // campaign default for stages without their own level
+
+    // An elite tower ("from a famous player"): the card shows an ELITE plate
+    // instead of the difficulty and the level gate does not apply.
+    bool isElite = false;
+
     std::vector<CampaignStageView> stages;
 
     // Reward for clearing the whole tower (public fields, may be empty).

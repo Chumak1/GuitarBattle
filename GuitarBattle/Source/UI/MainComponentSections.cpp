@@ -214,6 +214,11 @@ void MainComponent::refreshServerCampaigns (bool silent)
                     campaign.botLevel = juce::jlimit (
                         0, 2, static_cast<int> (item.getProperty ("bot_level", 1)));
 
+                    // Elite tower: the server flags it for the famous-player
+                    // releases; the card swaps the difficulty plate for ELITE.
+                    campaign.isElite = static_cast<bool> (
+                        item.getProperty ("is_elite", false));
+
                     if (const auto* songs = item.getProperty ("songs", juce::var()).getArray())
                     {
                         for (const auto& songItem : *songs)

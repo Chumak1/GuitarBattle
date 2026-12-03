@@ -1,4 +1,4 @@
-﻿#include "CampaignPanel.h"
+#include "CampaignPanel.h"
 
 #include "GameStyle.h"
 
@@ -26,17 +26,31 @@ namespace
         return best > 0 ? UiColors::accent : UiColors::muted;
     }
 
-    // Admin-defined tower difficulty (campaigns.bot_level).
-    juce::String towerDifficultyLabel (int botLevel)
+    // Elite towers use a premium violet plate: it is the only badge colour
+    // that does not collide with EASY (green), NORMAL (gold) or HARD (amber).
+    juce::Colour eliteBadgeColour()
     {
+        return juce::Colour (0xFFC084FC);
+    }
+
+    // Admin-defined tower difficulty (campaigns.bot_level). An elite tower
+    // replaces the difficulty plate with its own ELITE plate.
+    juce::String towerDifficultyLabel (int botLevel, bool isElite)
+    {
+        if (isElite)
+            return "ELITE";
+
         if (botLevel <= 0)
             return "EASY";
 
         return botLevel >= 2 ? "HARD" : "NORMAL";
     }
 
-    juce::Colour towerDifficultyColour (int botLevel)
+    juce::Colour towerDifficultyColour (int botLevel, bool isElite)
     {
+        if (isElite)
+            return eliteBadgeColour();
+
         if (botLevel <= 0)
             return UiColors::green;
 
@@ -44,9 +58,12 @@ namespace
     }
 
     // Player level required by a tower: Easy from 1, Normal from 4, Hard from
-    // 7. A higher-level player keeps access to the lower tiers.
-    int towerRequiredLevel (int botLevel)
+    // 7. An elite tower is open to every player, whatever their level.
+    int towerRequiredLevel (int botLevel, bool isElite)
     {
+        if (isElite)
+            return 1;
+
         if (botLevel <= 0)
             return 1;
 
@@ -250,7 +267,7 @@ void CampaignPanel::setPlayerLevel (int level)
 
 bool CampaignPanel::isCampaignLocked (const CampaignView& campaign) const
 {
-    return juce::jmax (1, playerLevel) < towerRequiredLevel (campaign.botLevel);
+    return juce::jmax (1, playerLevel) < towerRequiredLevel (campaign.botLevel, campaign.isElite);
 }
 
 void CampaignPanel::openTower (const juce::String& campaignId)
@@ -391,7 +408,7 @@ void CampaignPanel::rebuildStageList()
     const bool complete = count > 0 && currentStage >= count;
     const auto* campaign = selectedCampaign();
     const int requiredLevel = campaign != nullptr
-                                  ? towerRequiredLevel (campaign->botLevel)
+                                  ? towerRequiredLevel (campaign->botLevel, campaign->isElite)
                                   : 1;
     const bool locked = campaign != nullptr
                         && juce::jmax (1, playerLevel) < requiredLevel;
@@ -494,7 +511,7 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
     const int count = static_cast<int> (campaign.stages.size());
     const bool complete = count > 0 && bestStageForTower >= count;
     const bool started = bestStageForTower > 0 && ! complete;
-    const int requiredLevel = towerRequiredLevel (campaign.botLevel);
+    const int requiredLevel = towerRequiredLevel (campaign.botLevel, campaign.isElite);
     const bool locked = juce::jmax (1, playerLevel) < requiredLevel;
     const bool isHovered = hoveredCard >= 0
                            && &campaign
@@ -578,8 +595,8 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
     // Difficulty plate in the top-left corner of the artwork. Solid fill: over
     // a photo the old translucent pill was almost invisible.
     GameUi::drawBadge (g, { text.getX(), text.getY(), 76.0f, 20.0f },
-                       towerDifficultyLabel (campaign.botLevel),
-                       towerDifficultyColour (campaign.botLevel));
+                       towerDifficultyLabel (campaign.botLevel, campaign.isElite),
+                       towerDifficultyColour (campaign.botLevel, campaign.isElite));
 
     // Status chip floats over the artwork; it carries its own solid colour.
     const auto status = locked ? juce::String ("LOCKED")
@@ -693,7 +710,7 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
 
     const int count = static_cast<int> (campaign->stages.size());
     const bool complete = count > 0 && currentStage >= count;
-    const int requiredLevel = towerRequiredLevel (campaign->botLevel);
+    const int requiredLevel = towerRequiredLevel (campaign->botLevel, campaign->isElite);
     const bool locked = juce::jmax (1, playerLevel) < requiredLevel;
     const auto statusColour = locked ? UiColors::orange
                                      : towerStatusColour (currentStage, count);
@@ -754,8 +771,8 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
     // Admin difficulty of the tower.
     GameUi::drawBadge (g, { detailBanner.getRight() - 20.0f - pillW,
                             detailBanner.getY() + 44.0f, pillW, 20.0f },
-                       towerDifficultyLabel (campaign->botLevel),
-                       towerDifficultyColour (campaign->botLevel));
+                       towerDifficultyLabel (campaign->botLevel, campaign->isElite),
+                       towerDifficultyColour (campaign->botLevel, campaign->isElite));
 
     // Progress + reward row under the banner.
     auto body = detailBody;
