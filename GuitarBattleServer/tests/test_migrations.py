@@ -30,6 +30,7 @@ STAGE_TABLE = "stage_levels"
 BEFORE_STAGE_STANDALONE = "0024_duel_lobbies"
 BEFORE_CHARACTER_UNLOCKS = "0028_campaign_song_bot_level"
 BEFORE_CAMPAIGN_ACCESS = "0037_statistics_excluded"
+BEFORE_CAMPAIGN_ELITE = "0038_campaign_access"
 
 
 def _alembic_config() -> Config:
@@ -442,6 +443,50 @@ def test_campaign_access_migration_keeps_existing_towers_public(
                 connection.scalar(
                     text("SELECT is_published FROM campaigns WHERE id = :id"),
                     {"id": fresh_id},
+                )
+                is False
+            )
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_campaign_elite_migration_defaults_existing_towers_to_regular(
+    db_engine, clean_db
+):
+    """0039 adds a NOT NULL flag that keeps every existing tower non-elite."""
+    legacy_id = uuid.uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO campaigns (id, name, bot_level)
+                VALUES (:id, 'Legacy regular tower', 1)
+                """
+            ),
+            {"id": legacy_id},
+        )
+
+    config = _alembic_config()
+    try:
+        # Existing rows get the column default (FALSE) on upgrade.
+        command.downgrade(config, BEFORE_CAMPAIGN_ELITE)
+        assert "is_elite" not in _columns(db_engine, "campaigns")
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM campaigns WHERE id = :id"),
+                    {"id": legacy_id},
+                )
+                == 1
+            )
+
+        command.upgrade(config, "head")
+        assert "is_elite" in _columns(db_engine, "campaigns")
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT is_elite FROM campaigns WHERE id = :id"),
+                    {"id": legacy_id},
                 )
                 is False
             )

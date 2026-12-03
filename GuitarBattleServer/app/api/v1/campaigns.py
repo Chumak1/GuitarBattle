@@ -105,6 +105,11 @@ def get_public_campaigns(
     unpublished is omitted until at least one song is published again. Nothing
     is cached: unpublishing a tower or changing its access list applies to the
     next request.
+
+    Elite towers (``is_elite``) are listed first; within the elite and the
+    regular group the order is the stable name/id one. The flag is purely a
+    catalogue priority: a draft stays hidden and a test tower stays restricted
+    to its access list.
     """
     return CampaignListResponse(items=public_campaigns(db, current_user))
 
@@ -267,6 +272,8 @@ def create_campaign(
         description=payload.description,
         # New towers are drafts unless the request publishes them explicitly.
         is_published=payload.is_published,
+        # Presentation flag only; it never changes the publication rules above.
+        is_elite=payload.is_elite,
     )
     db.add(campaign)
     try:
@@ -360,17 +367,20 @@ def update_campaign(
     if not changes:
         return _admin_campaign_item(db, campaign)
 
-    # ``name``, ``bot_level`` and ``is_published`` are NOT NULL: an explicit null
-    # is a 422, not a silent no-op (mirrors the song metadata endpoint). The
-    # reward fields are optional and ``null`` clears them.
+    # ``name``, ``bot_level``, ``is_published`` and ``is_elite`` are NOT NULL:
+    # an explicit null is a 422, not a silent no-op (mirrors the song metadata
+    # endpoint). The reward fields are optional and ``null`` clears them.
     if any(
         changes.get(key) is None
-        for key in ("name", "bot_level", "is_published")
+        for key in ("name", "bot_level", "is_published", "is_elite")
         if key in changes
     ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Campaign name, bot_level and is_published cannot be null",
+            detail=(
+                "Campaign name, bot_level, is_published and is_elite "
+                "cannot be null"
+            ),
         )
 
     if "reward_character_id" in changes:

@@ -17,6 +17,11 @@
  * server. With an empty list a published tower is visible to everyone; with at
  * least one row only those accounts can see and play it.
  *
+ * Elite (migration 0039): the "Элитная башня" switch is another immediate
+ * action (PATCH is_elite). It only changes the catalogue priority — elite
+ * towers are listed first by GET /campaigns — and never the visibility rules
+ * above. The list row shows a bright ELITE badge next to the status.
+ *
  * Kept separate from admin.js (songs) and admin-site.js (landing/builds): it
  * only needs the administrator JWT from sessionStorage and the shared helpers
  * exposed by admin.js.
@@ -196,6 +201,13 @@
     return '<span class="badge-soft ' + css + '">' + escapeHtml(label) + "</span>";
   }
 
+  function eliteBadge(campaign) {
+    // Presentation only: the flag does not change who can see the tower, so it
+    // is rendered next to the status instead of replacing it.
+    if (!campaign.is_elite) return "";
+    return '<span class="badge-elite" title="Элитная башня: показывается первой">ELITE</span>';
+  }
+
   function clampBotLevel(value, fallback) {
     const parsed = Number(value);
     return parsed === 0 || parsed === 1 || parsed === 2 ? parsed : Number(fallback);
@@ -289,7 +301,7 @@
           <div class="song-slug text-truncate">${id}</div>
           ${reward}
         </td>
-        <td>${statusBadge(campaign)}${access}</td>
+        <td>${statusBadge(campaign)} ${eliteBadge(campaign)}${access}</td>
         <td>${botBadge(campaign.bot_level)}</td>
         <td>${Number(campaign.song_count) || 0}</td>
         <td class="d-none d-lg-table-cell text-secondary">${formatDate(campaign.updated_at)}</td>
@@ -371,6 +383,8 @@
   function renderPublication(campaign) {
     const checkbox = el("campaignEditPublished");
     if (checkbox) checkbox.checked = !!campaign.is_published;
+    const elite = el("campaignEditElite");
+    if (elite) elite.checked = !!campaign.is_elite;
     const status = campaignStatus(campaign);
     const badge = el("campaignEditStatus");
     if (badge) {
@@ -515,6 +529,7 @@
       description: campaign.description || null,
       cover_image_url: campaign.cover_image_url || null,
       is_published: !!campaign.is_published,
+      is_elite: !!campaign.is_elite,
     };
     // The collection response carries only ``access_count``; the editor always
     // reloads the tower so the tester list comes from the server.
@@ -756,6 +771,7 @@
         description: saved.description || null,
         cover_image_url: saved.cover_image_url || null,
         is_published: !!saved.is_published,
+        is_elite: !!saved.is_elite,
       };
       renderEditor();
     }
@@ -784,6 +800,30 @@
       // Never leave the switch showing a state the server rejected.
       const campaign = findCampaign(id);
       if (campaign) checkbox.checked = !!campaign.is_published;
+      showAlert("campaignEditorAlert", errorText(error));
+    } finally {
+      checkbox.disabled = false;
+    }
+  }
+
+  async function toggleElite(event) {
+    if (!state.selectedId) return;
+    const checkbox = event.target;
+    const id = state.selectedId;
+    const elite = !!checkbox.checked;
+    checkbox.disabled = true;
+    showAlert("campaignEditorAlert", "");
+    try {
+      const saved = await api("/admin/campaigns/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: { is_elite: elite },
+      });
+      applySavedCampaign(saved);
+      toast(elite ? "Башня отмечена как элитная." : "Отметка ELITE снята.");
+    } catch (error) {
+      // Same rollback rule as the publication switch.
+      const campaign = findCampaign(id);
+      if (campaign) checkbox.checked = !!campaign.is_elite;
       showAlert("campaignEditorAlert", errorText(error));
     } finally {
       checkbox.disabled = false;
@@ -1006,6 +1046,7 @@
     // Publication and the tester list save immediately: they are independent
     // actions, so they are never mixed with the unsaved SAVE fields.
     el("campaignEditPublished")?.addEventListener("change", togglePublished);
+    el("campaignEditElite")?.addEventListener("change", toggleElite);
     el("campaignAccessSearch")?.addEventListener("input", scheduleAccessSearch);
     el("campaignAccessResults")?.addEventListener("click", (event) => {
       const add = event.target.closest("[data-access-add]");

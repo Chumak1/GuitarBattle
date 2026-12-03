@@ -188,16 +188,25 @@ def list_campaigns(db: Session) -> Sequence[Campaign]:
 def visible_campaigns(
     db: Session, user: User | None
 ) -> Sequence[Campaign]:
-    """Campaigns the caller may play, in the same stable order.
+    """Campaigns the caller may play: elite first, then the stable name order.
 
     The filter runs in SQL (see :func:`campaign_visibility_clause`), so a test
     tower never reaches a caller who is not on its access list — not even as an
     empty shell.
+
+    ``is_elite`` only re-orders the result: elite towers come first and every
+    other rule (publication, access list, published stages) is untouched. Within
+    each group the order is the previous one — name, then id — so the listing
+    stays stable and an elite flag does not reshuffle regular towers.
     """
     return db.scalars(
         campaign_query()
         .where(campaign_visibility_clause(user))
-        .order_by(Campaign.name.asc(), Campaign.id.asc())
+        .order_by(
+            Campaign.is_elite.desc(),
+            Campaign.name.asc(),
+            Campaign.id.asc(),
+        )
     ).all()
 
 
@@ -219,7 +228,8 @@ def serialize_campaign(
     The reward fields are additive. The public payload exposes the reward as the
     player-facing integer ``public_id``; the admin payload keeps the internal
     UUID (``AdminCampaignItem``). ``reward_condition`` is the administrator text
-    or the derived ``"Complete <campaign name>"``.
+    or the derived ``"Complete <campaign name>"``. ``is_elite`` is included in
+    both payloads: it is a presentation flag, not a visibility rule.
 
     ``access_count`` / ``access_users`` are admin-only and passed in by the
     endpoint (one grouped query for the list, one join for a single tower), so
@@ -281,6 +291,7 @@ def serialize_campaign(
         reward_condition=condition,
         cover_image_url=campaign.cover_image_url or None,
         description=campaign.description or None,
+        is_elite=bool(campaign.is_elite),
         created_at=campaign.created_at,
         updated_at=campaign.updated_at,
         **extra,

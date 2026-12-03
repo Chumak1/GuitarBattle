@@ -8,7 +8,7 @@
   <title>GuitarBattle — админ-панель</title>
   <link href="./vendor/bootstrap.min.css" rel="stylesheet">
   <link href="./vendor/bootstrap-icons.min.css" rel="stylesheet">
-  <link href="./admin.css?v=20261201-1" rel="stylesheet">
+  <link href="./admin.css?v=20261203-1" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="/app/logo.svg">
 </head>
 <body>
@@ -663,9 +663,17 @@
                   <input class="form-check-input" type="checkbox" role="switch" id="campaignEditPublished">
                   <label class="form-check-label" for="campaignEditPublished">Опубликована</label>
                 </div>
+                <div class="form-check form-switch mt-2">
+                  <input class="form-check-input" type="checkbox" role="switch" id="campaignEditElite">
+                  <label class="form-check-label" for="campaignEditElite">Элитная башня</label>
+                </div>
                 <div class="form-hint">
                   Черновик не виден игрокам. Опубликованная башня без списка доступа видна всем.
                   Переключатель сохраняется сразу.
+                </div>
+                <div class="form-hint">
+                  Элитные башни показываются игрокам первыми в каталоге. Видимость не меняется:
+                  по-прежнему действуют публикация и список доступа. Сохраняется сразу.
                 </div>
               </div>
               <div class="col-12 col-lg-5 d-flex flex-wrap gap-2 align-items-center justify-content-lg-end">
@@ -2236,7 +2244,7 @@
   <script src="/app/landing-i18n.js"></script>
   <script src="./admin-statistics.js?v=20261122-1"></script>
   <script src="./admin-daily.js?v=20261027-1"></script>
-  <script src="./admin-campaigns.js?v=20261201-1"></script>
+  <script src="./admin-campaigns.js?v=20261203-1"></script>
   <script src="./admin-site.js?v=20261124-1"></script>
   <script src="./admin-artwork.js?v=20261120-1"></script>
   <script src="./admin-gameplay.js?v=20261110-1"></script>

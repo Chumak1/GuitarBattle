@@ -492,6 +492,23 @@ code {
   border-color: rgba(109, 183, 255, 0.23);
 }
 
+/* "Elite tower" mark: a bright plaque next to the campaign status badge.
+ * Presentation only — the flag never changes who can see the tower. */
+.badge-elite {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.33rem 0.56rem;
+  border-radius: 999px;
+  font-size: 0.71rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  line-height: 1;
+  color: #1c1302;
+  background: linear-gradient(135deg, #ffe08a, #f0a63c);
+  border: 1px solid rgba(255, 234, 175, 0.75);
+  box-shadow: 0 0 12px rgba(240, 166, 60, 0.35);
+}
+
 .badge-empty {
   color: #a8b4c0;
   background: rgba(255, 255, 255, 0.055);

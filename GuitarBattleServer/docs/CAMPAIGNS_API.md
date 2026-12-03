@@ -7,14 +7,15 @@ the list, and there is no limit on the number of campaigns.
 
 Migrations: **`0026_campaigns`**, **`0028_campaign_song_bot_level`**,
 **`0029_character_unlocks`** (reward character, per-user progress and character
-collection), **`0034_campaign_cover`** (cover image URL and description) and
-**`0038_campaign_access`** (publication flag and the tester access list).
+collection), **`0034_campaign_cover`** (cover image URL and description),
+**`0038_campaign_access`** (publication flag and the tester access list) and
+**`0039_campaign_elite`** (elite catalogue flag).
 
 ## Data model
 
 | Table | Columns |
 |---|---|
-| `campaigns` | `id UUID PK`, `name varchar(120) NOT NULL UNIQUE`, `bot_level smallint NOT NULL CHECK 0..2`, `reward_character_id UUID NULL FK ui_characters(id) ON DELETE SET NULL`, `reward_condition varchar(200) NULL`, `cover_image_url varchar(500) NULL`, `description varchar(400) NULL`, `is_published boolean NOT NULL DEFAULT false`, `created_at`, `updated_at` |
+| `campaigns` | `id UUID PK`, `name varchar(120) NOT NULL UNIQUE`, `bot_level smallint NOT NULL CHECK 0..2`, `reward_character_id UUID NULL FK ui_characters(id) ON DELETE SET NULL`, `reward_condition varchar(200) NULL`, `cover_image_url varchar(500) NULL`, `description varchar(400) NULL`, `is_published boolean NOT NULL DEFAULT false`, `is_elite boolean NOT NULL DEFAULT false`, `created_at`, `updated_at` |
 | `campaign_songs` | `id UUID PK`, `campaign_id UUID FK campaigns(id) ON DELETE CASCADE`, `song_id UUID FK songs(id) ON DELETE CASCADE`, `position int NOT NULL CHECK >= 0`, `bot_level smallint NULL CHECK 0..2`, `UNIQUE(campaign_id, song_id)`, `UNIQUE(campaign_id, position)`, indexes on `campaign_id` and `song_id` |
 | `campaign_access` | `id UUID PK`, `campaign_id UUID FK campaigns(id) ON DELETE CASCADE`, `user_id UUID FK users(id) ON DELETE CASCADE`, `created_at timestamptz NOT NULL`, `UNIQUE(campaign_id, user_id)`, indexes on `campaign_id` and `user_id` |
 | `user_characters` | `user_id UUID FK users(id) ON DELETE CASCADE`, `character_id UUID FK ui_characters(id) ON DELETE CASCADE`, `unlocked_at timestamptz NOT NULL`, `source_campaign_id UUID NULL FK campaigns(id) ON DELETE SET NULL`, PK `(user_id, character_id)` |
@@ -65,6 +66,7 @@ Both the public and the admin endpoints return the same object:
   "reward_condition": "Complete Jackson Tower",
   "cover_image_url": "/media/campaigns/cover-4a1b2c3d-....png",
   "description": "Three stages of riffs, from warm-up to the Jackson solo.",
+  "is_elite": false,
   "created_at": "2026-11-09T10:00:00Z",
   "updated_at": "2026-11-09T10:05:00Z"
 }
@@ -90,6 +92,26 @@ Notes:
   `reward_condition` is the administrator text or the derived
   `Complete <campaign name>`. All three are `null` when the tower rewards
   nothing. They are additive: an older client ignores them.
+- `is_elite` (migration `0039`) is an additive **presentation** flag. The public
+  catalogue lists elite towers first, and the admin list shows an `ELITE`
+  badge. It never changes who may see the tower: the publication/access rules
+  below still apply.
+
+## Elite towers
+
+Added by migration **`0039_campaign_elite`**. `campaigns.is_elite` defaults to
+`false`; the migration leaves every existing tower regular.
+
+- `GET /campaigns` sorts **elite first**; inside the elite and the regular group
+  the previous order is kept (`name`, then `id`), so the listing is stable.
+- Visibility is independent: an elite **draft** stays hidden, an elite **test**
+  tower stays restricted to its access list, and an elite **published** tower
+  with an empty list is public like any other.
+- Administrators set it on create (`is_elite`) and switch it with
+  `PATCH /admin/campaigns/{id}` (`{"is_elite": true|false}`). An explicit `null`
+  is **422**, exactly like `is_published`.
+- The admin SPA saves the switch immediately and rolls it back when the request
+  fails.
 
 ## Publication and test access
 
@@ -121,8 +143,9 @@ Rules:
   omits it.
 - An **administrator** bypasses the filter on both the admin and the game
   endpoints: a draft can be previewed and played before it is handed to testers.
-- The public payload never reveals the flag or the list: `CampaignItem` is
-  unchanged, so the desktop client needs no update.
+- The public payload never reveals `is_published`, the tester list or the
+  derived `status`; it only carries the additive `is_elite` flag (migration
+  `0039`), which an older client ignores.
 
 Admin representation:
 
@@ -260,7 +283,8 @@ Bearer **optional**. Returns `{ "items": [Campaign, ...] }`.
   `campaign_access` list or with the caller on it. The token is optional; the
   client sends it when a player is signed in and then also receives its test
   towers.
-- Campaigns are ordered by `name`, then by `id` as a stable tie-breaker.
+- Campaigns are ordered by `is_elite` (elite first), then by `name`, then by
+  `id` as a stable tie-breaker.
 - **Decision:** a campaign whose published-song list is empty is **omitted**
   from the public response. It stays visible in the admin panel and reappears
   automatically when one of its songs is published again.
@@ -274,9 +298,9 @@ Anonymous → 401, non-admin → 403.
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/api/v1/admin/campaigns` | — | `{items: [Campaign]}` (all stages, including drafts; `access_users: null`) |
-| POST | `/api/v1/admin/campaigns` | `{name, bot_level, reward_character_id?, reward_condition?, description?, is_published?}` | 201 `Campaign` (empty song list, draft unless `is_published: true`); 422 unknown reward character |
+| POST | `/api/v1/admin/campaigns` | `{name, bot_level, reward_character_id?, reward_condition?, description?, is_published?, is_elite?}` | 201 `Campaign` (empty song list, draft unless `is_published: true`); 422 unknown reward character |
 | GET | `/api/v1/admin/campaigns/{id}` | — | `Campaign` with `access_users`; 404 unknown |
-| PATCH | `/api/v1/admin/campaigns/{id}` | `{name?, bot_level?, reward_character_id?, reward_condition?, description?, is_published?}` | `Campaign`; 404 unknown; 409 duplicate name; 422 null/out-of-range/unknown reward |
+| PATCH | `/api/v1/admin/campaigns/{id}` | `{name?, bot_level?, reward_character_id?, reward_condition?, description?, is_published?, is_elite?}` | `Campaign`; 404 unknown; 409 duplicate name; 422 null/out-of-range/unknown reward |
 | DELETE | `/api/v1/admin/campaigns/{id}` | — | 204; 404 unknown |
 | POST | `/api/v1/admin/campaigns/{id}/cover` | multipart `file` (PNG/JPEG/WebP) | 201 `Campaign` with the new `cover_image_url`; 415 unsupported type; 413 over 2 MiB |
 | DELETE | `/api/v1/admin/campaigns/{id}/cover` | — | `Campaign` with `cover_image_url: null` |
@@ -411,6 +435,10 @@ Tab «КАМПАНИИ / TOWER RIFFS» (`app/static/admin/admin-campaigns.js`, p
   status badge and the tester counter. The switch is an **immediate** action —
   `PATCH {is_published}` on change, like the cover buttons, and never mixed with
   the unsaved `SAVE` fields. A rejected request restores the switch.
+- **elite switch** (`Элитная башня`) in the same block: `PATCH {is_elite}` on
+  change, also immediate and also restored when the request fails. The list row
+  shows a bright `ELITE` badge next to the status badge; the switch does not
+  alter the status or the tester list.
 - **access block** (`Пользователи с доступом`): a debounced (300 ms, ≥ 2
   characters) search field calling `GET /admin/users?search=`, a result row per
   found account with `Добавить` (`POST .../access`), the current list with

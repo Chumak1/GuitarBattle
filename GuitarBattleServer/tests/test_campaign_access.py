@@ -49,6 +49,7 @@ PUBLIC_KEYS = {
     "reward_condition",
     "cover_image_url",
     "description",
+    "is_elite",
     "created_at",
     "updated_at",
 }

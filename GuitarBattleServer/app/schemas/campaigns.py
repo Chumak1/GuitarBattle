@@ -56,6 +56,10 @@ class CampaignItem(BaseModel):
     cover_image_url: str | None = None
     #: Administrator description or ``None``.
     description: str | None = None
+    #: ``True`` for an *elite* tower. Additive presentation flag: the public
+    #: catalogue lists elite towers first, and an older client that does not
+    #: know the field simply ignores it. It never changes visibility.
+    is_elite: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -77,8 +81,9 @@ class AdminCampaignAccessUser(BaseModel):
 class AdminCampaignItem(CampaignItem):
     """Admin payload: the reward character keeps its internal UUID.
 
-    Publication fields are admin-only, so the public payload a client already
-    parses stays byte-identical:
+    Publication fields are admin-only; the public payload only gained the
+    additive ``is_elite`` flag, so an older client keeps parsing it unchanged.
+    The admin-only fields are:
 
     * ``is_published`` — the stored flag;
     * ``status`` — derived: ``draft`` (not published), ``test`` (published with
@@ -150,6 +155,8 @@ class CampaignCreate(BaseModel):
     #: New towers are created as drafts (``False``); ``True`` publishes right
     #: away and is the only way to make the tower playable.
     is_published: bool = False
+    #: Marks the tower as elite (catalogue priority). Does not affect access.
+    is_elite: bool = False
 
     @field_validator("name")
     @classmethod
@@ -174,7 +181,8 @@ class CampaignUpdate(BaseModel):
     string) clear the reward. ``description: null`` (or an empty string) clears
     the description. ``name`` and ``bot_level`` stay NOT NULL: an explicit
     ``null`` is rejected with 422 by the endpoint. ``is_published`` is the
-    publication switch; an explicit ``null`` is a 422 as well.
+    publication switch; an explicit ``null`` is a 422 as well. ``is_elite`` is
+    the elite-catalogue switch and follows the same NOT NULL rule.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -185,6 +193,7 @@ class CampaignUpdate(BaseModel):
     reward_condition: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=400)
     is_published: bool | None = None
+    is_elite: bool | None = None
 
     @field_validator("name")
     @classmethod

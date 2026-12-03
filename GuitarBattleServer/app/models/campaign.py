@@ -108,6 +108,13 @@ class Campaign(Base):
     is_published: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    #: ``True`` marks an *elite* tower. Presentation only: the public catalogue
+    #: lists elite towers first and the admin panel shows an ELITE badge. The
+    #: flag never changes who may see or play the tower — that is decided by
+    #: :attr:`is_published` plus :class:`CampaignAccess` alone.
+    is_elite: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
