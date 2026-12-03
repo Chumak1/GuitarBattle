@@ -2586,13 +2586,18 @@ void MainComponent::resized()
 
         if (settingsViewport != nullptr)
         {
-            settingsViewport->setBounds(contentX, panelY, contentW, panelH);
-            if (settingsContent != nullptr)
-                settingsContent->setSize(contentW, panelH);
+            // The fullscreen switch belongs to the settings page: the hub
+            // header now paints over the legacy header row where the button
+            // used to sit. It gets its own strip above the panel, so it never
+            // overlaps the audio controls or the header.
+            const int toolsRowHeight = 44;
 
-            // Left of FEEDBACK, so EXIT / DONATION / FEEDBACK stay in place.
-            fullScreenButton.setBounds (width - 44 - 100 - 8 - 110 - 8 - 110 - 8 - 140,
-                                        42, 140, 32);
+            fullScreenButton.setBounds (contentX + contentW - 154, panelY, 140, 32);
+
+            settingsViewport->setBounds(contentX, panelY + toolsRowHeight,
+                                        contentW, panelH - toolsRowHeight);
+            if (settingsContent != nullptr)
+                settingsContent->setSize(contentW, panelH - toolsRowHeight);
         }
 
         if (friendsViewport != nullptr)
