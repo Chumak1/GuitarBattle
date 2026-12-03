@@ -26,11 +26,11 @@ namespace
         return best > 0 ? UiColors::accent : UiColors::muted;
     }
 
-    // Elite towers use a premium violet plate: it is the only badge colour
-    // that does not collide with EASY (green), NORMAL (gold) or HARD (amber).
+    // Elite towers use the brand gold for the plate and the card frame: the
+    // tower must stand out from the EASY/NORMAL/HARD rows at a glance.
     juce::Colour eliteBadgeColour()
     {
-        return juce::Colour (0xFFC084FC);
+        return UiColors::gold;
     }
 
     // Admin-defined tower difficulty (campaigns.bot_level). An elite tower
@@ -582,13 +582,23 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
         g.fillRect (infoPanel.withHeight (1.0f));
     }
 
-    // Frame: accent for the started tower, green for a cleared one, orange for
-    // a tower the player has not unlocked yet.
-    g.setColour (locked ? UiColors::orange.withAlpha (isHovered ? 0.55f : 0.38f)
-                        : (complete ? UiColors::green.withAlpha (0.55f)
-                                    : (started ? UiColors::accent.withAlpha (isHovered ? 0.9f : 0.55f)
-                                               : UiColors::border.withAlpha (isHovered ? 0.8f : 0.45f))));
-    g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.0f : 1.0f);
+    // Frame: gold for an elite tower, accent for the started one, green for a
+    // cleared one, orange for a tower the player has not unlocked yet.
+    if (campaign.isElite)
+    {
+        // Elite keeps its gold frame in every state: the plate and the border
+        // together are what tell the player this is a famous-player tower.
+        g.setColour (UiColors::gold.withAlpha (isHovered ? 1.0f : 0.82f));
+        g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.5f : 2.0f);
+    }
+    else
+    {
+        g.setColour (locked ? UiColors::orange.withAlpha (isHovered ? 0.55f : 0.38f)
+                            : (complete ? UiColors::green.withAlpha (0.55f)
+                                        : (started ? UiColors::accent.withAlpha (isHovered ? 0.9f : 0.55f)
+                                                   : UiColors::border.withAlpha (isHovered ? 0.8f : 0.45f))));
+        g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.0f : 1.0f);
+    }
 
     auto text = area.reduced (16.0f, 12.0f);
 
@@ -738,8 +748,16 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
         g.fillRect (detailBanner);
     }
 
-    g.setColour (complete ? UiColors::green : UiColors::accent.withAlpha (0.5f));
-    g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 1.0f);
+    if (campaign->isElite)
+    {
+        g.setColour (UiColors::gold.withAlpha (0.85f));
+        g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 2.0f);
+    }
+    else
+    {
+        g.setColour (complete ? UiColors::green : UiColors::accent.withAlpha (0.5f));
+        g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 1.0f);
+    }
 
     auto titleArea = detailBanner.reduced (20.0f, 16.0f);
 
