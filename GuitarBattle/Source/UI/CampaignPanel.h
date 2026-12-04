@@ -93,6 +93,12 @@ private:
     void paintTowerCard (juce::Graphics& g, juce::Rectangle<float> area,
                          const CampaignView& campaign, int currentStageForTower);
 
+    // Elite towers are not a recoloured normal card: they get a gold foil
+    // header, a full-bleed poster and an overlaid title block, so the champion
+    // tower reads as a different object in the grid.
+    void paintEliteTowerCard (juce::Graphics& g, juce::Rectangle<float> area,
+                              const CampaignView& campaign, int currentStageForTower);
+
     // Greyscale copy of a tower cover, built once per artwork URL. Locked
     // towers are painted with it so only the playable ones keep their colour.
     const juce::Image& greyCoverFor (const CampaignView& campaign);

@@ -144,7 +144,7 @@ juce::String HubHeader::sectionEyebrow() const
 {
     switch (section)
     {
-        case AppSection::Home:       return I18n::tr ("Welcome back");
+        case AppSection::Home:       return I18n::tr ("Overview");
         case AppSection::Campaign:
         case AppSection::OnlineDuel: return I18n::tr ("Play");
         case AppSection::Songs:      return I18n::tr ("TRAINING");
@@ -161,19 +161,19 @@ juce::String HubHeader::sectionEyebrow() const
 void HubHeader::resized()
 {
     const int centreY = getHeight() / 2;
-    const int iconSize = 36;
-    const int iconGap = 4;
+    const int iconSize = 38;
+    const int iconGap = 6;
 
     int right = getWidth() - 24;
 
-    exitButton.setBounds (right - 84, centreY - 15, 84, 30);
-    right -= 84 + 12;
+    exitButton.setBounds (right - 88, centreY - 16, 88, 32);
+    right -= 88 + 14;
 
-    playerArea = { right - 196, centreY - 18, 196, 36 };
-    right -= 196 + 14;
+    playerArea = { right - 204, centreY - 20, 204, 40 };
+    right -= 204 + 16;
 
     dividerX = right;
-    right -= 14;
+    right -= 16;
 
     gearButton.setBounds (right - iconSize, centreY - iconSize / 2, iconSize, iconSize);
     right -= iconSize + iconGap;
@@ -192,21 +192,21 @@ void HubHeader::paint (juce::Graphics& g)
     const float textWidth = juce::jmax (120.0f,
                                         static_cast<float> (dividerX) - 48.0f);
 
-    const float textTop = juce::jmax (8.0f,
-                                      (static_cast<float> (getHeight()) - 56.0f) * 0.5f);
+    const float textTop = juce::jmax (10.0f,
+                                      (static_cast<float> (getHeight()) - 62.0f) * 0.5f);
 
     Ui::eyebrow (g, sectionEyebrow(),
-                 { 24.0f, textTop, textWidth, 11.0f },
+                 { 24.0f, textTop, textWidth, 12.0f },
                  Ui::Colours::textMuted);
 
     Ui::label (g, sectionTitle(),
-               { 24.0f, textTop + 11.0f, textWidth, 28.0f },
-               Ui::semibold (24.0f, 0.01f), Ui::Colours::text,
+               { 24.0f, textTop + 13.0f, textWidth, 30.0f },
+               Ui::semibold (26.0f, 0.01f), Ui::Colours::text,
                juce::Justification::centredLeft, true);
 
     Ui::label (g, sectionSubtitle(),
-               { 24.0f, textTop + 38.0f, textWidth, 16.0f },
-               Ui::font (11.5f), Ui::Colours::textSecondary,
+               { 24.0f, textTop + 44.0f, textWidth, 16.0f },
+               Ui::font (12.0f), Ui::Colours::textSecondary,
                juce::Justification::centredLeft, true);
 
     // Separator between the action icons and the player chip.
@@ -222,8 +222,8 @@ void HubHeader::paint (juce::Graphics& g)
         g.fillRoundedRectangle (chip, Ui::Radius::control);
     }
 
-    const float avatarSize = 32.0f;
-    const juce::Rectangle<float> avatar (chip.getX() + 2.0f,
+    const float avatarSize = 34.0f;
+    const juce::Rectangle<float> avatar (chip.getX() + 3.0f,
                                          chip.getCentreY() - avatarSize * 0.5f,
                                          avatarSize, avatarSize);
 
@@ -255,18 +255,18 @@ void HubHeader::paint (juce::Graphics& g)
                    juce::Justification::centred);
     }
 
-    const float textX = avatar.getRight() + 10.0f;
-    const float textW = chip.getRight() - textX - 22.0f;
+    const float textX = avatar.getRight() + 11.0f;
+    const float textW = chip.getRight() - textX - 24.0f;
 
     Ui::label (g, userName.isNotEmpty() ? userName : juce::String ("GUEST"),
-               { textX, chip.getY() + 4.0f, textW, 16.0f },
-               Ui::semibold (12.0f), Ui::Colours::text,
+               { textX, chip.getY() + 6.0f, textW, 17.0f },
+               Ui::semibold (12.5f), Ui::Colours::text,
                juce::Justification::centredLeft, true);
 
     Ui::label (g, userName.isNotEmpty()
                       ? I18n::tr ("LEVEL") + " " + juce::String (userLevel)
                       : I18n::tr ("NOT SIGNED IN"),
-               { textX, chip.getY() + 20.0f, textW, 13.0f },
+               { textX, chip.getY() + 24.0f, textW, 13.0f },
                Ui::font (9.5f, false, 0.08f), Ui::Colours::textMuted,
                juce::Justification::centredLeft, true);
 

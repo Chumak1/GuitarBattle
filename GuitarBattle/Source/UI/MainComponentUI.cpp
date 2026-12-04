@@ -2565,8 +2565,8 @@ void MainComponent::resized()
                                              ? "CREATE LOBBY"
                                              : "START SONG");
 
-        const int panelY = 118;
-        const int panelH = juce::jmax(180, height - panelY - 24);
+        const int panelY = 120;
+        const int panelH = juce::jmax(180, height - panelY - 16);
 
         if (profileViewport != nullptr)
         {
@@ -2592,12 +2592,18 @@ void MainComponent::resized()
             // overlaps the audio controls or the header.
             const int toolsRowHeight = 44;
 
-            fullScreenButton.setBounds (contentX + contentW - 154, panelY, 140, 32);
+            // The audio panel is a single column: on a wide window it would
+            // stretch its fixed-position rows across the whole screen and the
+            // device selector would dwarf them. Cap the column and centre it.
+            const int settingsW = juce::jmin (1120, contentW);
+            const int settingsX = contentX + (contentW - settingsW) / 2;
 
-            settingsViewport->setBounds(contentX, panelY + toolsRowHeight,
-                                        contentW, panelH - toolsRowHeight);
+            fullScreenButton.setBounds (settingsX + settingsW - 154, panelY, 140, 32);
+
+            settingsViewport->setBounds(settingsX, panelY + toolsRowHeight,
+                                        settingsW, panelH - toolsRowHeight);
             if (settingsContent != nullptr)
-                settingsContent->setSize(contentW, panelH - toolsRowHeight);
+                settingsContent->setSize(settingsW, panelH - toolsRowHeight);
         }
 
         if (friendsViewport != nullptr)
@@ -3288,7 +3294,7 @@ public:
         inputFilterLabel.setText("INPUT FILTER", juce::dontSendNotification);
         inputFilterLabel.setJustificationType(juce::Justification::centredLeft);
         inputFilterLabel.setColour(juce::Label::textColourId, UiColors::text);
-        inputFilterLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        inputFilterLabel.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(inputFilterLabel);
 
         inputFilterToggle.setClickingTogglesState(true);
@@ -3317,14 +3323,14 @@ public:
                                        juce::dontSendNotification);
         inputFilterStatusLabel.setJustificationType(juce::Justification::centredLeft);
         inputFilterStatusLabel.setColour(juce::Label::textColourId, UiColors::muted);
-        inputFilterStatusLabel.setFont(juce::FontOptions().withHeight(11.0f));
+        inputFilterStatusLabel.setFont(GameUi::font(10.0f));
         addAndMakeVisible(inputFilterStatusLabel);
 
         // Background music controls: one global loop for the non-game screens.
         backgroundLabel.setText("BACKGROUND MUSIC", juce::dontSendNotification);
         backgroundLabel.setJustificationType(juce::Justification::centredLeft);
         backgroundLabel.setColour(juce::Label::textColourId, UiColors::text);
-        backgroundLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        backgroundLabel.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(backgroundLabel);
 
         backgroundVolume.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -3367,7 +3373,7 @@ public:
                                       juce::dontSendNotification);
         backgroundStatusLabel.setJustificationType(juce::Justification::centredLeft);
         backgroundStatusLabel.setColour(juce::Label::textColourId, UiColors::muted);
-        backgroundStatusLabel.setFont(juce::FontOptions().withHeight(11.0f));
+        backgroundStatusLabel.setFont(GameUi::font(10.0f));
         addAndMakeVisible(backgroundStatusLabel);
 
         // UI sound preferences: master switch, volume and the three
@@ -3375,7 +3381,7 @@ public:
         uiSoundsLabel.setText("UI SOUNDS", juce::dontSendNotification);
         uiSoundsLabel.setJustificationType(juce::Justification::centredLeft);
         uiSoundsLabel.setColour(juce::Label::textColourId, UiColors::text);
-        uiSoundsLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        uiSoundsLabel.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(uiSoundsLabel);
 
         uiSoundsToggle.setClickingTogglesState(true);
@@ -3443,7 +3449,7 @@ public:
         inputChannelLabel.setText("GUITAR CHANNEL", juce::dontSendNotification);
         inputChannelLabel.setJustificationType(juce::Justification::centredLeft);
         inputChannelLabel.setColour(juce::Label::textColourId, UiColors::text);
-        inputChannelLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        inputChannelLabel.setFont(GameUi::eyebrow(9.5f));
 
         // Explicit buffer-size control. The device selector's own combo does
         // not always push the value to the ASIO driver, so the size is applied
@@ -3451,7 +3457,7 @@ public:
         bufferLabel.setText("BUFFER SIZE", juce::dontSendNotification);
         bufferLabel.setJustificationType(juce::Justification::centredLeft);
         bufferLabel.setColour(juce::Label::textColourId, UiColors::text);
-        bufferLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        bufferLabel.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(bufferLabel);
 
         for (int size : { 16, 32, 64, 128, 256, 512, 1024, 2048 })
@@ -3471,7 +3477,7 @@ public:
         addAndMakeVisible(bufferBox);
 
         bufferStatusLabel.setColour(juce::Label::textColourId, UiColors::muted);
-        bufferStatusLabel.setFont(juce::FontOptions().withHeight(11.0f));
+        bufferStatusLabel.setFont(GameUi::font(10.0f));
         bufferStatusLabel.setJustificationType(juce::Justification::centredLeft);
         addAndMakeVisible(bufferStatusLabel);
         syncBufferBoxFromDevice();
@@ -3491,7 +3497,7 @@ public:
         microphoneLabel.setText("MIC INPUT", juce::dontSendNotification);
         microphoneLabel.setJustificationType(juce::Justification::centredLeft);
         microphoneLabel.setColour(juce::Label::textColourId, UiColors::text);
-        microphoneLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        microphoneLabel.setFont(GameUi::eyebrow(9.5f));
         microphoneBox.setColour(juce::ComboBox::textColourId, UiColors::text);
         microphoneBox.setColour(juce::ComboBox::backgroundColourId, UiColors::card);
         microphoneBox.setColour(juce::ComboBox::outlineColourId, UiColors::border);
@@ -3511,7 +3517,7 @@ public:
         addAndMakeVisible(microphoneBox);
 
         microphoneLevelLabel.setText("MIC -60.0 dB", juce::dontSendNotification);
-        microphoneLevelLabel.setFont(juce::FontOptions().withHeight(10.5f));
+        microphoneLevelLabel.setFont(GameUi::font(10.0f));
         microphoneLevelLabel.setColour(juce::Label::textColourId, UiColors::muted);
         microphoneLevelLabel.setJustificationType(juce::Justification::centredLeft);
         addAndMakeVisible(microphoneLevelLabel);
@@ -3523,7 +3529,7 @@ public:
         timingOffsetLabel.setText("TIMING OFFSET", juce::dontSendNotification);
         timingOffsetLabel.setJustificationType(juce::Justification::centredLeft);
         timingOffsetLabel.setColour(juce::Label::textColourId, UiColors::text);
-        timingOffsetLabel.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        timingOffsetLabel.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(timingOffsetLabel);
 
         timingOffset.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -3544,7 +3550,7 @@ public:
         addAndMakeVisible(timingOffset);
 
         latencyStatusLabel.setColour(juce::Label::textColourId, UiColors::muted);
-        latencyStatusLabel.setFont(juce::FontOptions().withHeight(11.0f));
+        latencyStatusLabel.setFont(GameUi::font(10.0f));
         latencyStatusLabel.setJustificationType(juce::Justification::centredLeft);
         addAndMakeVisible(latencyStatusLabel);
 
@@ -8099,7 +8105,7 @@ void MainComponent::initialiseUi()
         label.setText(name, juce::dontSendNotification);
         label.setJustificationType(juce::Justification::centred);
         label.setColour(juce::Label::textColourId, UiColors::text);
-        label.setFont(juce::FontOptions().withHeight(12.0f).withStyle("Bold"));
+        label.setFont(GameUi::eyebrow(9.5f));
         addAndMakeVisible(label);
     };
     setupPedalKnob(distortionDriveSlider, distortionDriveLabel, "DRIVE", 1.0, 8.0, 2.5);
@@ -8499,7 +8505,7 @@ void MainComponent::initialiseUi()
     leaderboardTable.setColour(juce::ListBox::outlineColourId,
                                juce::Colours::transparentBlack);
     leaderboardTable.setOutlineThickness(0);
-    leaderboardTable.setRowHeight(30);
+    leaderboardTable.setRowHeight(34);
     leaderboardTable.setHeaderHeight(24);
     leaderboardTable.getViewport()->setScrollBarsShown(true, false);
 

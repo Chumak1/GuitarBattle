@@ -230,7 +230,7 @@ public:
         }
 
         g.setColour(colour);
-        g.setFont(Ui::font(12.0f, isMe && columnId == 2));
+        g.setFont(Ui::font(12.5f, isMe && columnId == 2));
         g.drawText(text, 6, 0, width - 12, height, justification, true);
     }
 

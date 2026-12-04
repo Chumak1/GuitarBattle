@@ -403,20 +403,38 @@ namespace Ui
         if (area.isEmpty())
             return;
 
-        // Soft drop shadow: three very light passes keep the edge from reading
-        // as a hard cut against the page.
-        for (int i = 3; i >= 1; --i)
-        {
-            g.setColour (juce::Colours::black.withAlpha (0.055f));
-            g.fillRoundedRectangle (area.translated (0.0f, static_cast<float> (i) * 2.0f),
-                                    radius + 1.0f);
-        }
-
+        // No black drop shadow: on this near-black page it only produced a hard
+        // dark ring around every rounded corner. The surface ramp and the
+        // hairline border carry the separation instead.
         juce::ColourGradient fill (Colours::surfaceRaised, area.getX(), area.getY(),
                                    Colours::surface, area.getX(), area.getBottom(),
                                    false);
         g.setGradientFill (fill);
         g.fillRoundedRectangle (area, radius);
+
+        // Warm sheen across the top-left corner: light falls from the brand
+        // side, so a flat graphite rectangle becomes a lit surface without
+        // changing the palette.
+        {
+            juce::ColourGradient sheen (Colours::accent.withAlpha (0.055f),
+                                        area.getX(), area.getY(),
+                                        juce::Colours::transparentBlack,
+                                        area.getX() + area.getWidth() * 0.62f,
+                                        area.getY() + area.getHeight() * 0.55f,
+                                        true);
+            g.setGradientFill (sheen);
+            g.fillRoundedRectangle (area, radius);
+        }
+
+        // Slight shade at the bottom keeps the card edge from floating.
+        {
+            juce::ColourGradient shade (juce::Colours::transparentBlack,
+                                        area.getX(), area.getCentreY(),
+                                        juce::Colours::black.withAlpha (0.16f),
+                                        area.getX(), area.getBottom(), false);
+            g.setGradientFill (shade);
+            g.fillRoundedRectangle (area, radius);
+        }
 
         g.setColour (juce::Colours::white.withAlpha (0.028f));
         g.fillRoundedRectangle (area.withHeight (1.0f), 0.5f);
@@ -431,7 +449,10 @@ namespace Ui
         if (area.isEmpty())
             return;
 
-        g.setColour (fill);
+        juce::ColourGradient gradient (fill.brighter (0.035f), area.getX(), area.getY(),
+                                       fill.darker (0.05f), area.getX(), area.getBottom(),
+                                       false);
+        g.setGradientFill (gradient);
         g.fillRoundedRectangle (area, radius);
 
         g.setColour (Colours::border.withAlpha (0.75f));
@@ -653,8 +674,25 @@ namespace Ui
         if (style == ButtonStyle::primary)
             glow (g, area, radius, Colours::accent, 0.55f + 0.45f * hover);
 
-        g.setColour (fill);
-        g.fillRoundedRectangle (area, radius);
+        if (style == ButtonStyle::primary)
+        {
+            // Gold ramp: a lit top edge fading into a deeper base reads as a
+            // physical button, while the palette stays exactly the same.
+            juce::ColourGradient gold (fill.brighter (0.10f), area.getX(), area.getY(),
+                                       fill.darker (0.13f), area.getX(), area.getBottom(),
+                                       false);
+            g.setGradientFill (gold);
+            g.fillRoundedRectangle (area, radius);
+
+            g.setColour (juce::Colours::white.withAlpha (0.24f));
+            g.drawLine (area.getX() + radius * 0.6f, area.getY() + 1.0f,
+                        area.getRight() - radius * 0.6f, area.getY() + 1.0f, 1.0f);
+        }
+        else
+        {
+            g.setColour (fill);
+            g.fillRoundedRectangle (area, radius);
+        }
 
         if (! border.isTransparent())
         {

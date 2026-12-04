@@ -183,7 +183,9 @@ void HomeView::resized()
     if (sideBySide)
     {
         const int podiumW = juce::roundToInt (inner.getWidth() * 0.42f);
-        const int tileH = juce::jmin (contentH, 300);
+        // The podium fills the card: three tall tiles read as a hero row and
+        // leave no dead space under the artwork column.
+        const int tileH = contentH;
         const int tileW = (podiumW - 24) / 3;
 
         for (int slot = 0; slot < 3; ++slot)
@@ -568,7 +570,7 @@ void HomeView::paintHero (juce::Graphics& g, juce::Rectangle<float> area, bool o
                                           "the harder towers."),
                        { textColumn.getX(), cursorY, textColumn.getWidth(),
                          juce::jmax (14.0f, ctaY - 10.0f - cursorY) },
-                       Ui::font (11.5f), Ui::Colours::textSecondary,
+                       Ui::font (12.5f), Ui::Colours::textSecondary,
                        juce::Justification::topLeft, 3);
     }
 
@@ -584,15 +586,24 @@ void HomeView::paintHero (juce::Graphics& g, juce::Rectangle<float> area, bool o
     }
     else
     {
-        g.setColour (Ui::Colours::accent);
+        // Gold ramp plus a lit top edge, matching the primary pill buttons.
+        juce::ColourGradient gold (Ui::Colours::accentBright,
+                                   cta.getX(), cta.getY(),
+                                   Ui::Colours::accentDeep,
+                                   cta.getX(), cta.getBottom(), false);
+        g.setGradientFill (gold);
         g.fillRoundedRectangle (cta, ctaH * 0.5f);
+
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        g.drawLine (cta.getX() + 18.0f, cta.getY() + 1.0f,
+                    cta.getRight() - 18.0f, cta.getY() + 1.0f, 1.0f);
     }
 
     const auto ctaInk = online ? Ui::Colours::accent : Ui::Colours::onAccent;
 
     Ui::label (g, I18n::tr (online ? "START DUEL" : "ENTER BATTLE"),
                { cta.getX() + 18.0f, cta.getY(), cta.getWidth() - 50.0f, cta.getHeight() },
-               Ui::font (10.5f, true, 0.1f), ctaInk,
+               Ui::font (11.0f, true, 0.1f), ctaInk,
                juce::Justification::centredLeft);
 
     Ui::icon (g, Ui::Icon::arrowRight,
@@ -657,7 +668,7 @@ void HomeView::paintStats (juce::Graphics& g)
             Ui::label (g, juce::String (stats.xpIntoLevel) + " / "
                               + juce::String (stats.xpForNext) + " XP",
                        { barX, top + 27.0f, barW, 12.0f },
-                       Ui::font (9.0f, false, 0.06f), Ui::Colours::textMuted,
+                       Ui::font (9.5f, false, 0.06f), Ui::Colours::textMuted,
                        juce::Justification::centredLeft, true);
         }
 
@@ -665,7 +676,7 @@ void HomeView::paintStats (juce::Graphics& g)
                            ? I18n::tr ("TOTAL") + " " + stats.totalXpText + " XP"
                            : I18n::tr ("NO XP DATA")),
                    { textX, top + 44.0f, levelW - 60.0f, 14.0f },
-                   Ui::font (9.0f, false, 0.06f), Ui::Colours::textMuted,
+                   Ui::font (9.5f, false, 0.06f), Ui::Colours::textMuted,
                    juce::Justification::centredLeft, true);
     }
 
@@ -710,7 +721,7 @@ void HomeView::paintStats (juce::Graphics& g)
 
         Ui::label (g, I18n::tr (block.note),
                    { textX, top + 40.0f, restW - 80.0f, 12.0f },
-                   Ui::font (8.5f, false, 0.06f), Ui::Colours::textMuted,
+                   Ui::font (9.5f, false, 0.06f), Ui::Colours::textMuted,
                    juce::Justification::centredLeft, true);
     }
 }

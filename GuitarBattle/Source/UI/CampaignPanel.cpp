@@ -1,6 +1,7 @@
 #include "CampaignPanel.h"
 
 #include "GameStyle.h"
+#include "UiKit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -329,21 +330,21 @@ int CampaignPanel::cardColumns() const
 juce::Rectangle<float> CampaignPanel::cardBounds (int index) const
 {
     const int columns = cardColumns();
-    const float gap = 16.0f;
+    const float gap = 20.0f;
     const float width = static_cast<float> (getWidth());
     const float cardW = (width - gap * static_cast<float> (columns - 1))
                         / static_cast<float> (columns);
     const int totalCards = juce::jmax (1, static_cast<int> (campaigns.size()));
     const int rows = juce::jmax (1, (totalCards + columns - 1) / columns);
-    const float top = 66.0f;
+    const float top = 72.0f;
     const float available = juce::jmax (160.0f,
                                         static_cast<float> (getHeight()) - top - 8.0f);
     const float maxH = (available - gap * static_cast<float> (rows - 1))
                        / static_cast<float> (rows);
-    // Most admin covers are 16:9. The card is slightly taller than that ratio
-    // so the artwork gets a real hero area above the information panel.
-    const float idealH = cardW / 1.65f;
-    const float cardH = juce::jlimit (150.0f, 280.0f,
+    // Most admin covers are 16:9. The card is taller than that ratio so the
+    // artwork gets a real hero area above the information panel.
+    const float idealH = cardW / 1.45f;
+    const float cardH = juce::jlimit (160.0f, 360.0f,
                                       juce::jmin (idealH, maxH));
     const int column = index % columns;
     const int row = index / columns;
@@ -379,10 +380,10 @@ void CampaignPanel::layoutDetail()
     backButton.setVisible (true);
     backButton.setBounds (0, 0, 132, 28);
 
-    detailBanner = { 0.0f, 40.0f, width, 150.0f };
-    detailBody = { 0.0f, 200.0f, width, 66.0f };
+    detailBanner = { 0.0f, 44.0f, width, 160.0f };
+    detailBody = { 0.0f, 212.0f, width, 74.0f };
 
-    const int listTop = 274;
+    const int listTop = 296;
     const int listHeight = juce::jmax (60, static_cast<int> (height) - listTop - 64);
     stagesArea = { 0.0f, static_cast<float> (listTop), width,
                    static_cast<float> (listHeight) };
@@ -464,22 +465,22 @@ void CampaignPanel::paintGrid (juce::Graphics& g)
     const float width = static_cast<float> (getWidth());
 
     g.setColour (UiColors::accent);
-    g.setFont (GameUi::eyebrow (9.0f));
-    g.drawText ("BATTLES", juce::Rectangle<float> (0.0f, 0.0f, width, 12.0f),
+    g.setFont (GameUi::eyebrow (9.5f));
+    g.drawText ("BATTLES", juce::Rectangle<float> (0.0f, 0.0f, width, 13.0f),
                 juce::Justification::centredLeft, false);
 
     g.setColour (UiColors::text);
-    g.setFont (GameUi::heading (22.0f));
+    g.setFont (GameUi::heading (24.0f));
     g.drawText ("TOWER OF RIFFS",
-                juce::Rectangle<float> (0.0f, 12.0f, width, 28.0f),
+                juce::Rectangle<float> (0.0f, 14.0f, width, 30.0f),
                 juce::Justification::centredLeft, false);
 
     g.setColour (UiColors::muted);
-    g.setFont (GameUi::font (10.5f));
+    g.setFont (GameUi::font (11.5f));
     g.drawText (campaigns.empty() && statusText.isNotEmpty()
                     ? statusText
                     : juce::String ("Pick a tower: every fight inside is a song."),
-                juce::Rectangle<float> (0.0f, 42.0f, width, 14.0f),
+                juce::Rectangle<float> (0.0f, 46.0f, width, 15.0f),
                 juce::Justification::centredLeft, true);
 
     if (campaigns.empty())
@@ -504,10 +505,231 @@ void CampaignPanel::paintGrid (juce::Graphics& g)
     }
 }
 
+void CampaignPanel::paintEliteTowerCard (juce::Graphics& g, juce::Rectangle<float> area,
+                                         const CampaignView& campaign,
+                                         int bestStageForTower)
+{
+    const int count = static_cast<int> (campaign.stages.size());
+    const bool complete = count > 0 && bestStageForTower >= count;
+    const bool isHovered = hoveredCard >= 0
+                           && &campaign
+                                  == &campaigns[static_cast<size_t> (hoveredCard)];
+
+    constexpr float radius = 18.0f;
+    constexpr float headerH = 36.0f;
+
+    // The halo is the first thing that separates the champion tower from the
+    // grid; the gold frame and foil header carry the rest.
+    GameUi::drawNeonGlow (g, area, UiColors::gold, radius,
+                          isHovered ? 1.25f : 0.9f);
+
+    // Obsidian base: warmer than a normal card, not just a tinted surface.
+    {
+        juce::ColourGradient base (juce::Colour (0xff1b1509), area.getX(), area.getY(),
+                                   juce::Colour (0xff070604), area.getX(), area.getBottom(),
+                                   false);
+        g.setGradientFill (base);
+        g.fillRoundedRectangle (area, radius);
+    }
+
+    const auto inner = area.reduced (1.0f);
+    const auto coverArea = inner.withTrimmedTop (headerH);
+
+    // Full-bleed poster: the artwork runs to the card edge under the foil
+    // header, and the text sits on a bottom gradient instead of a hard panel.
+    {
+        juce::Graphics::ScopedSaveState save (g);
+        juce::Path clip;
+        clip.addRoundedRectangle (inner, radius);
+        g.reduceClipRegion (clip);
+
+        if (campaign.cover.isValid())
+        {
+            const auto& image = campaign.cover;
+            const float scale = juce::jmax (coverArea.getWidth() / (float) image.getWidth(),
+                                            coverArea.getHeight() / (float) image.getHeight());
+            const float w = (float) image.getWidth() * scale;
+            const float h = (float) image.getHeight() * scale;
+
+            g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+            g.drawImage (image, coverArea.getCentreX() - w * 0.5f,
+                         coverArea.getY(), w, h,
+                         0, 0, image.getWidth(), image.getHeight());
+        }
+        else
+        {
+            juce::ColourGradient fallback (UiColors::surface2.brighter (0.06f),
+                                           coverArea.getX(), coverArea.getY(),
+                                           juce::Colour (0xff070604),
+                                           coverArea.getRight(),
+                                           coverArea.getBottom(), false);
+            g.setGradientFill (fallback);
+            g.fillRect (coverArea);
+
+            const auto disc = juce::Rectangle<float> (coverArea.getCentreX() - 36.0f,
+                                                      coverArea.getY() + 40.0f, 72.0f, 72.0f);
+            g.setColour (UiColors::gold.withAlpha (0.16f));
+            g.fillEllipse (disc);
+            g.setColour (UiColors::gold);
+            g.setFont (GameUi::heading (32.0f));
+            g.drawText (campaign.name.substring (0, 1).toUpperCase(),
+                        disc.toNearestInt(), juce::Justification::centred, false);
+        }
+
+        // Bottom poster gradient: the cover melts into the text block. The
+        // stop is high enough for the title to stay readable on any artwork.
+        juce::ColourGradient poster (juce::Colours::transparentBlack,
+                                     coverArea.getX(),
+                                     coverArea.getY() + coverArea.getHeight() * 0.18f,
+                                     juce::Colour (0xff070604),
+                                     coverArea.getX(), coverArea.getBottom(), false);
+        g.setGradientFill (poster);
+        g.fillRect (coverArea);
+
+        // Extra floor under the copy: bright artwork must not eat the reward
+        // line or the progress bar.
+        juce::ColourGradient floor (juce::Colours::transparentBlack,
+                                    coverArea.getX(),
+                                    coverArea.getY() + coverArea.getHeight() * 0.62f,
+                                    juce::Colour (0xf5070604),
+                                    coverArea.getX(), coverArea.getBottom(), false);
+        g.setGradientFill (floor);
+        g.fillRect (coverArea);
+
+        // Warm gold wash over the whole poster.
+        juce::ColourGradient wash (juce::Colours::transparentBlack,
+                                   coverArea.getX(), coverArea.getY(),
+                                   UiColors::gold.withAlpha (0.18f),
+                                   coverArea.getX(), coverArea.getBottom(), false);
+        g.setGradientFill (wash);
+        g.fillRect (coverArea);
+
+        // Faint crown watermark behind the title block.
+        Ui::icon (g, Ui::Icon::crown,
+                  { coverArea.getRight() - 118.0f,
+                    coverArea.getBottom() - 132.0f, 100.0f, 100.0f },
+                  UiColors::gold.withAlpha (0.08f), 2.0f);
+    }
+
+    // Gold foil header with a crown on the left and the stage count on the
+    // right. Rounded at the top only, so it reads as a band across the card.
+    {
+        juce::Path header;
+        header.addRoundedRectangle (area.getX(), area.getY(),
+                                    area.getWidth(), headerH,
+                                    radius, radius, true, true, false, false);
+
+        juce::ColourGradient foil (UiColors::gold.brighter (0.18f),
+                                   area.getX(), area.getY(),
+                                   UiColors::gold.darker (0.22f),
+                                   area.getX(), area.getY() + headerH, false);
+        g.setGradientFill (foil);
+        g.fillPath (header);
+
+        g.setColour (juce::Colours::black.withAlpha (0.30f));
+        g.fillRect (area.getX() + 1.0f, area.getY() + headerH - 1.0f,
+                    area.getWidth() - 2.0f, 1.0f);
+
+        Ui::icon (g, Ui::Icon::crown,
+                  { area.getX() + 16.0f, area.getY() + 8.0f, 18.0f, 18.0f },
+                  UiColors::onAccent, 2.0f);
+
+        g.setColour (UiColors::onAccent);
+        g.setFont (GameUi::eyebrow (10.0f));
+        g.drawText ("ELITE TOWER",
+                    juce::Rectangle<float> (area.getX() + 42.0f, area.getY(),
+                                            area.getWidth() - 164.0f, headerH)
+                        .toNearestInt(),
+                    juce::Justification::centredLeft, false);
+
+        g.setFont (GameUi::font (12.0f, true));
+        g.drawText (juce::String (bestStageForTower) + " / " + juce::String (count),
+                    juce::Rectangle<float> (area.getRight() - 100.0f, area.getY(),
+                                            84.0f, headerH).toNearestInt(),
+                    juce::Justification::centredRight, false);
+    }
+
+    // Double gold frame: a heavy outer line plus a hairline inset.
+    g.setColour (UiColors::gold.withAlpha (isHovered ? 1.0f : 0.92f));
+    g.drawRoundedRectangle (inner.reduced (0.5f), radius, isHovered ? 3.0f : 2.5f);
+
+    g.setColour (UiColors::gold.withAlpha (isHovered ? 0.42f : 0.28f));
+    g.drawRoundedRectangle (inner.reduced (5.5f), 13.0f, 1.0f);
+
+    // Poster text block over the bottom gradient.
+    const float left = area.getX() + 20.0f;
+    const float right = area.getRight() - 20.0f;
+    const float bottom = area.getBottom() - 18.0f;
+
+    g.setColour (UiColors::gold);
+    g.setFont (GameUi::heading (23.0f));
+    g.drawFittedText (campaign.name,
+                      juce::Rectangle<float> (left, bottom - 96.0f,
+                                              right - left - 36.0f, 30.0f)
+                          .toNearestInt(),
+                      juce::Justification::centredLeft, 1, 1.0f);
+
+    g.setColour (UiColors::text.withAlpha (0.78f));
+    g.setFont (GameUi::font (11.0f));
+    g.drawFittedText (campaign.description.isNotEmpty()
+                          ? campaign.description
+                          : juce::String ("Climb the tower, one opponent at a time."),
+                      juce::Rectangle<float> (left, bottom - 62.0f,
+                                              right - left, 18.0f)
+                          .toNearestInt(),
+                      juce::Justification::centredLeft, 1, 1.0f);
+
+    // Reward on the left, state on the right, both on one line.
+    if (campaign.rewardName.isNotEmpty())
+    {
+        g.setColour (UiColors::gold.withAlpha (0.92f));
+        g.setFont (GameUi::eyebrow (9.5f));
+        g.drawFittedText ("REWARD  " + campaign.rewardName,
+                          juce::Rectangle<float> (left, bottom - 40.0f,
+                                                  (right - left) * 0.62f, 14.0f)
+                              .toNearestInt(),
+                          juce::Justification::centredLeft, 1, 1.0f);
+    }
+
+    const auto status = complete ? juce::String ("COMPLETE")
+                                 : (bestStageForTower > 0 ? juce::String ("IN PROGRESS")
+                                                          : juce::String ("NOT STARTED"));
+    g.setColour (complete ? UiColors::green : UiColors::gold.withAlpha (0.85f));
+    g.setFont (GameUi::eyebrow (9.5f));
+    g.drawText (status,
+                juce::Rectangle<float> (left, bottom - 40.0f,
+                                        right - left, 14.0f).toNearestInt(),
+                juce::Justification::centredRight, false);
+
+    // Gold progress line along the bottom edge.
+    const juce::Rectangle<float> bar (left, bottom - 15.0f, right - left, 5.0f);
+    g.setColour (UiColors::gold.withAlpha (0.18f));
+    g.fillRoundedRectangle (bar, 2.5f);
+
+    if (count > 0)
+    {
+        const float ratio = juce::jlimit (0.0f, 1.0f,
+                                          (float) bestStageForTower / (float) count);
+
+        juce::ColourGradient gold (UiColors::gold.brighter (0.18f),
+                                   bar.getX(), bar.getY(),
+                                   UiColors::gold.darker (0.20f),
+                                   bar.getX(), bar.getBottom(), false);
+        g.setGradientFill (gold);
+        g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * ratio), 2.5f);
+    }
+}
+
 void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> area,
                                     const CampaignView& campaign,
                                     int bestStageForTower)
 {
+    if (campaign.isElite)
+    {
+        paintEliteTowerCard (g, area, campaign, bestStageForTower);
+        return;
+    }
+
     const int count = static_cast<int> (campaign.stages.size());
     const bool complete = count > 0 && bestStageForTower >= count;
     const bool started = bestStageForTower > 0 && ! complete;
@@ -519,8 +741,12 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
 
     GameUi::drawCard (g, area, 18.0f, isHovered);
 
+    // Height of the solid information strip under the artwork. Everything in
+    // this painter (cover crop, panel fill, text rows) derives from it.
+    const float infoH = 118.0f;
+
     const auto inner = area.reduced (1.0f);
-    const auto coverArea = inner.withBottom (inner.getBottom() - 100.0f);
+    const auto coverArea = inner.withBottom (inner.getBottom() - infoH);
 
     // Cover image with a dark gradient at the bottom so the text always reads.
     {
@@ -575,36 +801,28 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
 
         // The title now lives on the solid panel below, so the cover needs no
         // darkening gradient at all. The status pill has its own background.
-        const auto infoPanel = inner.withTop (inner.getBottom() - 100.0f);
+        const auto infoPanel = inner.withTop (inner.getBottom() - infoH);
+
         g.setColour (UiColors::background.withAlpha (0.96f));
         g.fillRect (infoPanel);
+
         g.setColour (UiColors::border.withAlpha (0.55f));
         g.fillRect (infoPanel.withHeight (1.0f));
     }
 
-    // Frame: gold for an elite tower, accent for the started one, green for a
-    // cleared one, orange for a tower the player has not unlocked yet.
-    if (campaign.isElite)
-    {
-        // Elite keeps its gold frame in every state: the plate and the border
-        // together are what tell the player this is a famous-player tower.
-        g.setColour (UiColors::gold.withAlpha (isHovered ? 1.0f : 0.82f));
-        g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.5f : 2.0f);
-    }
-    else
-    {
-        g.setColour (locked ? UiColors::orange.withAlpha (isHovered ? 0.55f : 0.38f)
-                            : (complete ? UiColors::green.withAlpha (0.55f)
-                                        : (started ? UiColors::accent.withAlpha (isHovered ? 0.9f : 0.55f)
-                                                   : UiColors::border.withAlpha (isHovered ? 0.8f : 0.45f))));
-        g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.0f : 1.0f);
-    }
+    // Frame: accent for the started tower, green for a cleared one, orange for
+    // a tower the player has not unlocked yet.
+    g.setColour (locked ? UiColors::orange.withAlpha (isHovered ? 0.55f : 0.38f)
+                        : (complete ? UiColors::green.withAlpha (0.55f)
+                                    : (started ? UiColors::accent.withAlpha (isHovered ? 0.9f : 0.55f)
+                                               : UiColors::border.withAlpha (isHovered ? 0.8f : 0.45f))));
+    g.drawRoundedRectangle (inner.reduced (0.5f), 18.0f, isHovered ? 2.0f : 1.0f);
 
-    auto text = area.reduced (16.0f, 12.0f);
+    auto text = area.reduced (18.0f, 14.0f);
 
     // Difficulty plate in the top-left corner of the artwork. Solid fill: over
     // a photo the old translucent pill was almost invisible.
-    GameUi::drawBadge (g, { text.getX(), text.getY(), 76.0f, 20.0f },
+    GameUi::drawBadge (g, { text.getX(), text.getY(), 84.0f, 22.0f },
                        towerDifficultyLabel (campaign.botLevel, campaign.isElite),
                        towerDifficultyColour (campaign.botLevel, campaign.isElite));
 
@@ -613,17 +831,17 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
                                : towerStatus (bestStageForTower, count);
     const auto statusColour = locked ? UiColors::orange
                                      : towerStatusColour (bestStageForTower, count);
-    const float pillW = 104.0f;
-    GameUi::drawBadge (g, { text.getRight() - pillW, text.getY(), pillW, 20.0f },
+    const float pillW = 112.0f;
+    GameUi::drawBadge (g, { text.getRight() - pillW, text.getY(), pillW, 22.0f },
                        status, statusColour);
 
     // Everything else lives on the solid panel below; the cover above is fully
     // visible and is never covered by the title or a dark gradient.
-    const auto panel = inner.withTop (inner.getBottom() - 100.0f);
-    const float panelX = panel.getX() + 16.0f;
-    const float panelW = panel.getWidth() - 32.0f;
+    const auto panel = inner.withTop (inner.getBottom() - infoH);
+    const float panelX = panel.getX() + 18.0f;
+    const float panelW = panel.getWidth() - 36.0f;
 
-    auto titleRow = juce::Rectangle<float> (panelX, panel.getY() + 8.0f,
+    auto titleRow = juce::Rectangle<float> (panelX, panel.getY() + 12.0f,
                                             panelW, 24.0f);
 
     if (locked)
@@ -637,42 +855,41 @@ void CampaignPanel::paintTowerCard (juce::Graphics& g, juce::Rectangle<float> ar
     }
 
     g.setColour (locked ? UiColors::text.withAlpha (0.78f) : UiColors::text);
-    g.setFont (GameUi::heading (18.0f));
+    g.setFont (GameUi::heading (20.0f));
     g.drawFittedText (campaign.name, titleRow.toNearestInt(),
                       juce::Justification::centredLeft, 1, 1.0f);
 
     g.setColour (locked ? UiColors::muted.withAlpha (0.85f) : UiColors::muted);
-    g.setFont (GameUi::font (10.5f));
+    g.setFont (GameUi::font (11.0f));
     g.drawFittedText (campaign.description.isNotEmpty()
                           ? campaign.description
                           : juce::String ("Climb the tower, one opponent at a time."),
-                      juce::Rectangle<float> (panelX, panel.getY() + 32.0f,
-                                              panelW, 26.0f).toNearestInt(),
+                      juce::Rectangle<float> (panelX, panel.getY() + 40.0f,
+                                              panelW, 28.0f).toNearestInt(),
                       juce::Justification::topLeft, 2, 1.0f);
 
     // Bottom row: reward on the left, cleared-stage count on the right.
     if (campaign.rewardName.isNotEmpty())
     {
-        g.setColour (locked ? UiColors::muted
-                            : UiColors::accent.withAlpha (0.85f));
-        g.setFont (GameUi::font (9.5f));
+        g.setColour (locked ? UiColors::muted : UiColors::accent.withAlpha (0.85f));
+        g.setFont (GameUi::font (10.0f));
         g.drawFittedText ("REWARD  " + campaign.rewardName,
-                          juce::Rectangle<float> (panelX, panel.getY() + 64.0f,
-                                                  panelW - 90.0f, 14.0f)
+                          juce::Rectangle<float> (panelX, panel.getY() + 78.0f,
+                                                  panelW - 96.0f, 14.0f)
                               .toNearestInt(),
                           juce::Justification::centredLeft, 1, 1.0f);
     }
 
     g.setColour (locked ? UiColors::muted
                         : (complete ? UiColors::green : UiColors::accent));
-    g.setFont (GameUi::font (11.0f, true));
+    g.setFont (GameUi::font (12.0f, true));
     g.drawText (juce::String (bestStageForTower) + " / " + juce::String (count),
-                juce::Rectangle<float> (panel.getRight() - 96.0f,
-                                        panel.getY() + 64.0f, 80.0f, 14.0f),
+                juce::Rectangle<float> (panel.getRight() - 102.0f,
+                                        panel.getY() + 77.0f, 84.0f, 15.0f),
                 juce::Justification::centredRight, false);
 
-    const juce::Rectangle<float> bar (panelX, panel.getY() + 86.0f,
-                                      panelW, 6.0f);
+    const juce::Rectangle<float> bar (panelX, panel.getY() + 102.0f,
+                                      panelW, 7.0f);
     g.setColour (UiColors::surface2);
     g.fillRoundedRectangle (bar, 3.0f);
 
@@ -727,31 +944,61 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
 
     // Banner without the cover image: at this height the crop hides most of
     // the artwork, so the detail view uses a clean branded gradient instead.
+    if (campaign->isElite)
+        GameUi::drawNeonGlow (g, detailBanner, UiColors::gold, 18.0f, 0.8f);
+
     {
         juce::Graphics::ScopedSaveState save (g);
         juce::Path clip;
         clip.addRoundedRectangle (detailBanner, 18.0f);
         g.reduceClipRegion (clip);
 
-        juce::ColourGradient fallback (UiColors::surface2.brighter (0.06f),
+        if (campaign->isElite)
+        {
+            // Elite detail banner shares the warm obsidian-gold material of
+            // the elite card, so opening the tower does not drop the mood.
+            juce::ColourGradient warm (juce::Colour (0xff241b0c),
                                        detailBanner.getX(), detailBanner.getY(),
-                                       UiColors::background, detailBanner.getRight(),
+                                       juce::Colour (0xff0b0904),
+                                       detailBanner.getRight(),
                                        detailBanner.getBottom(), false);
-        g.setGradientFill (fallback);
-        g.fillRect (detailBanner);
+            g.setGradientFill (warm);
+            g.fillRect (detailBanner);
 
-        juce::ColourGradient shade (UiColors::background.withAlpha (0.15f), 0.0f,
-                                    detailBanner.getY(),
-                                    UiColors::background.withAlpha (0.92f), 0.0f,
-                                    detailBanner.getBottom(), false);
-        g.setGradientFill (shade);
-        g.fillRect (detailBanner);
+            juce::ColourGradient sheen (UiColors::gold.withAlpha (0.10f),
+                                        detailBanner.getRight(),
+                                        detailBanner.getY(),
+                                        juce::Colours::transparentBlack,
+                                        detailBanner.getCentreX(),
+                                        detailBanner.getBottom(), true);
+            g.setGradientFill (sheen);
+            g.fillRect (detailBanner);
+        }
+        else
+        {
+            juce::ColourGradient fallback (UiColors::surface2.brighter (0.06f),
+                                           detailBanner.getX(), detailBanner.getY(),
+                                           UiColors::background, detailBanner.getRight(),
+                                           detailBanner.getBottom(), false);
+            g.setGradientFill (fallback);
+            g.fillRect (detailBanner);
+
+            juce::ColourGradient shade (UiColors::background.withAlpha (0.15f), 0.0f,
+                                        detailBanner.getY(),
+                                        UiColors::background.withAlpha (0.92f), 0.0f,
+                                        detailBanner.getBottom(), false);
+            g.setGradientFill (shade);
+            g.fillRect (detailBanner);
+        }
     }
 
     if (campaign->isElite)
     {
-        g.setColour (UiColors::gold.withAlpha (0.85f));
-        g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 2.0f);
+        g.setColour (UiColors::gold.withAlpha (0.9f));
+        g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 2.5f);
+
+        g.setColour (UiColors::gold.withAlpha (0.28f));
+        g.drawRoundedRectangle (detailBanner.reduced (5.5f), 13.0f, 1.0f);
     }
     else
     {
@@ -759,59 +1006,72 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
         g.drawRoundedRectangle (detailBanner.reduced (0.5f), 18.0f, 1.0f);
     }
 
-    auto titleArea = detailBanner.reduced (20.0f, 16.0f);
+    auto titleArea = detailBanner.reduced (22.0f, 18.0f);
 
     g.setColour (UiColors::muted);
-    g.setFont (GameUi::eyebrow (9.0f));
-    g.drawText ("TOWER", titleArea.removeFromTop (13.0f),
+    g.setFont (GameUi::eyebrow (9.5f));
+    g.drawText ("TOWER", titleArea.removeFromTop (14.0f),
                 juce::Justification::centredLeft, false);
 
-    g.setColour (UiColors::text);
-    g.setFont (GameUi::heading (26.0f));
-    g.drawFittedText (campaign->name, titleArea.removeFromTop (34.0f).toNearestInt(),
+    g.setColour (campaign->isElite ? UiColors::gold : UiColors::text);
+    g.setFont (GameUi::heading (28.0f));
+    g.drawFittedText (campaign->name, titleArea.removeFromTop (38.0f).toNearestInt(),
                       juce::Justification::centredLeft, 1, 1.0f);
 
     g.setColour (UiColors::muted);
-    g.setFont (GameUi::font (11.0f));
+    g.setFont (GameUi::font (12.0f));
     g.drawFittedText (campaign->description.isNotEmpty()
                           ? campaign->description
                           : juce::String ("Win each fight to unlock the next opponent."),
-                      titleArea.removeFromTop (34.0f).toNearestInt(),
+                      titleArea.removeFromTop (38.0f).toNearestInt(),
                       juce::Justification::topLeft, 2, 1.0f);
 
-    const auto pillW = 112.0f;
-    GameUi::drawBadge (g, { detailBanner.getRight() - 20.0f - pillW,
-                            detailBanner.getY() + 18.0f, pillW, 20.0f },
+    const auto pillW = 120.0f;
+    GameUi::drawBadge (g, { detailBanner.getRight() - 22.0f - pillW,
+                            detailBanner.getY() + 20.0f, pillW, 22.0f },
                        locked ? juce::String ("LOCKED")
                               : towerStatus (currentStage, count),
                        statusColour);
 
     // Admin difficulty of the tower.
-    GameUi::drawBadge (g, { detailBanner.getRight() - 20.0f - pillW,
-                            detailBanner.getY() + 44.0f, pillW, 20.0f },
+    GameUi::drawBadge (g, { detailBanner.getRight() - 22.0f - pillW,
+                            detailBanner.getY() + 48.0f, pillW, 22.0f },
                        towerDifficultyLabel (campaign->botLevel, campaign->isElite),
                        towerDifficultyColour (campaign->botLevel, campaign->isElite));
 
     // Progress + reward row under the banner.
     auto body = detailBody;
     g.setColour (UiColors::muted);
-    g.setFont (GameUi::eyebrow (9.0f));
+    g.setFont (GameUi::eyebrow (9.5f));
     g.drawText ("PROGRESS",
-                body.removeFromTop (12.0f), juce::Justification::centredLeft, false);
+                body.removeFromTop (13.0f), juce::Justification::centredLeft, false);
     g.setColour (UiColors::text);
-    g.setFont (GameUi::font (14.0f, true));
+    g.setFont (GameUi::font (15.0f, true));
     g.drawText (juce::String (currentStage) + " / " + juce::String (count)
                     + " opponents cleared",
-                body.removeFromTop (20.0f), juce::Justification::centredLeft, false);
+                body.removeFromTop (22.0f), juce::Justification::centredLeft, false);
 
     const juce::Rectangle<float> bar (body.getX(), body.getY(),
-                                      body.getWidth() * 0.55f, 6.0f);
-    g.setColour (UiColors::surface2);
+                                      body.getWidth() * 0.55f, 7.0f);
+    g.setColour (campaign->isElite ? juce::Colour (0xff2a2210)
+                                   : UiColors::surface2);
     g.fillRoundedRectangle (bar, 3.0f);
 
     if (count > 0)
     {
-        g.setColour (complete ? UiColors::green : UiColors::accent);
+        if (campaign->isElite)
+        {
+            juce::ColourGradient gold (UiColors::gold.brighter (0.18f),
+                                       bar.getX(), bar.getY(),
+                                       UiColors::gold.darker (0.20f),
+                                       bar.getX(), bar.getBottom(), false);
+            g.setGradientFill (gold);
+        }
+        else
+        {
+            g.setColour (complete ? UiColors::green : UiColors::accent);
+        }
+
         g.fillRoundedRectangle (
             bar.withWidth (bar.getWidth()
                            * juce::jlimit (0.0f, 1.0f,
@@ -821,7 +1081,7 @@ void CampaignPanel::paintDetail (juce::Graphics& g)
 
     if (campaign->rewardName.isNotEmpty())
     {
-        g.setColour (UiColors::accent);
+        g.setColour (campaign->isElite ? UiColors::gold : UiColors::accent);
         g.setFont (GameUi::font (11.0f, true));
         g.drawFittedText ("REWARD  " + campaign->rewardName
                               + (campaign->rewardCondition.isNotEmpty()

@@ -43,16 +43,16 @@ void SectionSidebar::resized()
 {
     const auto bounds = getLocalBounds();
 
-    brandBounds = { 10, 18, bounds.getWidth() - 20, 56 };
+    brandBounds = { 10, 16, bounds.getWidth() - 20, 64 };
 
-    const int rowH = 42;
-    const int rowGap = 4;
-    int y = brandBounds.getBottom() + 16;
+    const int rowH = 44;
+    const int rowGap = 6;
+    int y = brandBounds.getBottom() + 14;
 
     for (auto& group : groups)
     {
         group.labelY = y;
-        y += 24;
+        y += 26;
 
         for (int i = 0; i < group.itemCount; ++i)
         {
@@ -61,7 +61,7 @@ void SectionSidebar::resized()
             y += rowH + rowGap;
         }
 
-        y += 10;
+        y += 12;
     }
 
     // Language switcher above the version line.
@@ -181,16 +181,16 @@ void SectionSidebar::paintItem (juce::Graphics& g, const Item& item,
                               : (hoveredItem ? Ui::Colours::text
                                              : Ui::Colours::textSecondary);
 
-    const float iconSize = 19.0f;
+    const float iconSize = 20.0f;
     Ui::icon (g, item.icon,
-              { row.getX() + 13.0f, row.getCentreY() - iconSize * 0.5f,
+              { row.getX() + 14.0f, row.getCentreY() - iconSize * 0.5f,
                 iconSize, iconSize },
               isActive ? ink : ink.withAlpha (hoveredItem ? 0.95f : 0.8f),
               1.65f);
 
     Ui::label (g, I18n::tr (item.label),
-               { row.getX() + 45.0f, row.getY(),
-                 row.getWidth() - 45.0f - 30.0f, row.getHeight() },
+               { row.getX() + 47.0f, row.getY(),
+                 row.getWidth() - 47.0f - 32.0f, row.getHeight() },
                Ui::semibold (13.5f, 0.04f), ink,
                juce::Justification::centredLeft, true);
 

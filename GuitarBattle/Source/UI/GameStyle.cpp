@@ -1,4 +1,5 @@
 #include "GameStyle.h"
+
 #include <cmath>
 
 namespace UiColors
@@ -101,8 +102,9 @@ namespace GameUi
         if (glow)
             drawNeonGlow (g, area, UiColors::accent, radius, 0.9f);
 
-        g.setColour(juce::Colours::black.withAlpha(0.28f));
-        g.fillRoundedRectangle(area.translated(0.0f, 3.0f), radius);
+        // The old black drop shadow read as a hard frame around the rounded
+        // corners on the near-black page; the border and gradients separate
+        // the card instead.
 
         // Same material as the web cabinet: a soft top-lit surface fading into
         // the page background, with a hairline slate border.
@@ -112,6 +114,18 @@ namespace GameUi
             false);
         g.setGradientFill(fill);
         g.fillRoundedRectangle(area, radius);
+
+        // Warm light from the top-left corner, matching the hub panels: the
+        // card keeps the same colours but stops reading as a flat rectangle.
+        {
+            juce::ColourGradient sheen(
+                UiColors::accent.withAlpha(0.05f), area.getX(), area.getY(),
+                juce::Colours::transparentBlack,
+                area.getX() + area.getWidth() * 0.62f,
+                area.getY() + area.getHeight() * 0.55f, true);
+            g.setGradientFill(sheen);
+            g.fillRoundedRectangle(area, radius);
+        }
 
         g.setColour(UiColors::border);
         g.drawRoundedRectangle(area, radius, 1.0f);
