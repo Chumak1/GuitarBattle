@@ -494,6 +494,9 @@ public:
                         (int) std::lround(sampleRate * 0.045);
 
                     bool scoreReady = false;
+                    // A dead-note attack is valid even when the detector finds
+                    // no stable pitch: the note has no pitch target.
+                    bool mutedScoreReady = false;
                     double scorePitch = pitch;
                     std::uint64_t scoreOnset = detectedOnsetSample;
 
@@ -538,6 +541,28 @@ public:
                             pendingScore = true;
                             pendingScoreOnset = detectedOnsetSample;
                             pendingScorePitch = pitch;
+                        }
+                    }
+
+                    // A dead/muted target is scored by timing only. A dead note
+                    // is a percussive attack and may not produce a stable pitch,
+                    // so an accepted pluck is enough to let it reach the normal
+                    // scoring path; evaluateNote() then ignores the pitch check.
+                    if (! scoreReady && onset && pluckAccepted && ! tunerActive)
+                    {
+                        const int targetIndex =
+                            owner.gameSession.getTargetNoteIndex();
+                        const auto& chartNotes =
+                            owner.gameSession.getMidiNotes();
+
+                        if (targetIndex >= 0
+                            && targetIndex < static_cast<int>(chartNotes.size())
+                            && chartNotes[static_cast<size_t>(targetIndex)].isMuted)
+                        {
+                            scoreReady = true;
+                            mutedScoreReady = true;
+                            scorePitch = pitch;
+                            scoreOnset = detectedOnsetSample;
                         }
                     }
 
@@ -595,7 +620,7 @@ public:
                         }
                     }
 
-                    if (noteLevelValid
+                    if ((noteLevelValid || mutedScoreReady)
                         && (onset || tunerUsable || scoreReady)
                         && displayAccepted)
                     {
@@ -1042,9 +1067,14 @@ public:
                                         for (int chordOffset = 0; chordOffset < chordCount; ++chordOffset)
                                         {
                                             const int targetIndex = currentTargetIndex + chordOffset;
-                                            const int targetMidi = midiNotes[static_cast<size_t>(targetIndex)].midiNote;
-                                            const bool noteWasDetected = std::find(chordDetectedNotes.begin(), chordDetectedNotes.end(), targetMidi)
-                                                != chordDetectedNotes.end();
+                                            const auto& chordNote = midiNotes[static_cast<size_t>(targetIndex)];
+                                            const int targetMidi = chordNote.midiNote;
+                                            // A dead chord note has no pitch to
+                                            // detect; the chord attack alone is
+                                            // enough and the timing window decides.
+                                            const bool noteWasDetected = chordNote.isMuted
+                                                || std::find(chordDetectedNotes.begin(), chordDetectedNotes.end(), targetMidi)
+                                                    != chordDetectedNotes.end();
                                             if (!owner.gameSession.resolveTarget(targetIndex))
                                                 continue;
 
@@ -1054,7 +1084,8 @@ public:
                                                 const auto evaluation = GameplayEngine::evaluateNote(
                                                     targetMidi, targetMidi, targetFrequency, chordTimingErrorMs,
                                                     owner.difficulty, owner.speedPercent,
-                                                    owner.songLevel.load(std::memory_order_relaxed));
+                                                    owner.songLevel.load(std::memory_order_relaxed),
+                                                    chordNote.isMuted);
 
                                                 owner.onDuelNoteResolved(
                                                     targetIndex,
@@ -1110,14 +1141,20 @@ public:
                                     // the string is already pulled before the
                                     // attack, so the bent note itself matches.
                                     const bool preBend = target.hasBend()
+                                        && ! target.isMuted
                                         && target.bendReachBeats <= 0.01;
 
-                                    const int matchMidi = preBend
-                                        ? juce::jlimit(
-                                            0, 127,
-                                            targetMidi
-                                                + juce::roundToInt(target.bendSemitones))
-                                        : targetMidi;
+                                    // A dead note has no pitch target: the
+                                    // detected pitch (or the written one when
+                                    // none was found) is only a placeholder.
+                                    const int matchMidi = target.isMuted
+                                        ? targetMidi
+                                        : (preBend
+                                            ? juce::jlimit(
+                                                0, 127,
+                                                targetMidi
+                                                    + juce::roundToInt(target.bendSemitones))
+                                            : targetMidi);
 
                                     const int detectedMidi =
                                         owner.pitchDetector.frequencyToMidi(
@@ -1157,7 +1194,8 @@ public:
                                             timingErrorMs,
                                             owner.difficulty,
                                             owner.speedPercent,
-                                            owner.songLevel.load(std::memory_order_relaxed));
+                                            owner.songLevel.load(std::memory_order_relaxed),
+                                            target.isMuted);
 
                                     const bool correctPitch =
                                         noteEvaluation.correctPitch;
@@ -1269,7 +1307,8 @@ public:
                                         // pitch; the pull itself is checked for
                                         // the next ~0.9 s (see the bend phase at
                                         // the top of the game-mode block).
-                                        if (target.hasBend() && ! preBend)
+                                        if (target.hasBend() && ! preBend
+                                            && ! target.isMuted)
                                         {
                                             pendingBendIndex = currentTargetIndex;
                                             pendingBendTimingMs = timingErrorMs;

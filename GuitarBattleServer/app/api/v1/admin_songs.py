@@ -32,6 +32,13 @@ from app.schemas.admin_songs import (
 from app.services.daily_slots import apply_song_weekday
 from app.services.mp3_upload import has_mp3_extension, looks_like_mp3
 from app.services.gameplay_media import character_sheet_url, stage_background_url
+from app.services.guitar_pro import (
+    GUITAR_PRO_EXTENSIONS,
+    UNSUPPORTED_EXTENSIONS,
+    GuitarProParseError,
+    GuitarProUnsupportedFormat,
+    guitar_pro_to_midi,
+)
 from app.services.song_archive import SongUsage, archive_song, restore_song, song_usage
 from app.services.song_assets import (
     PREVIEW_ROLE,
@@ -395,11 +402,11 @@ def restore_song_endpoint(
     "/{song_id}/files/midi",
     response_model=AdminSongFileResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Upload a MIDI file for a song",
+    summary="Upload a MIDI or Guitar Pro file for a song",
 )
 async def upload_song_midi(
     song_id: UUID,
-    file: UploadFile = File(..., description="Standard MIDI file (.mid or .midi)"),
+    file: UploadFile = File(..., description="Standard MIDI (.mid/.midi) or Guitar Pro (.gp3/.gp4/.gp5/.gp/.gp7) file"),
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> SongFile:
@@ -408,18 +415,54 @@ async def upload_song_midi(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
 
     original_name = Path(file.filename or "").name
-    if Path(original_name).suffix.lower() not in {".mid", ".midi"}:
-        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Only .mid and .midi files are accepted")
+    suffix = Path(original_name).suffix.lower()
+    if suffix in UNSUPPORTED_EXTENSIONS:
+        # Guitar Pro 6 is a proprietary BCFZ container, not a ZIP. Fail with a
+        # clear export instruction instead of a generic "invalid file" error.
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=(
+                "Guitar Pro 6 (.gpx) files are not supported. "
+                "Export the tab as .gp5 or .gp (Guitar Pro 7 or newer) and upload it again."
+            ),
+        )
+    if suffix not in {".mid", ".midi"} | GUITAR_PRO_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only .mid, .midi, .gp3, .gp4, .gp5, .gp and .gp7 files are accepted",
+        )
 
     # Read at most the configured limit plus one byte to reject oversized uploads safely.
     data = await file.read(settings.max_midi_upload_bytes + 1)
     if len(data) > settings.max_midi_upload_bytes:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MIDI file exceeds the 20 MiB upload limit")
-    if len(data) < 14 or data[:4] != b"MThd":
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="File does not have a valid Standard MIDI header")
-    header_length = int.from_bytes(data[4:8], "big")
-    if header_length < 6 or len(data) < 8 + header_length:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid MIDI header length")
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MIDI/Guitar Pro file exceeds the 20 MiB upload limit")
+
+    if suffix in GUITAR_PRO_EXTENSIONS:
+        # A Guitar Pro upload is converted to a Standard MIDI file in the same
+        # request: only the generated MIDI is stored, so the client plays the
+        # exact same chart as for a hand-made .mid upload.
+        try:
+            data = guitar_pro_to_midi(
+                data,
+                original_name,
+                fallback_bpm=float(song.bpm) if song.bpm else None,
+            )
+        except GuitarProUnsupportedFormat as exc:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail=str(exc),
+            ) from exc
+        except GuitarProParseError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+    else:
+        if len(data) < 14 or data[:4] != b"MThd":
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="File does not have a valid Standard MIDI header")
+        header_length = int.from_bytes(data[4:8], "big")
+        if header_length < 6 or len(data) < 8 + header_length:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid MIDI header length")
 
     file_id = uuid.uuid4()
     relative_key = f"{song_id}/{file_id}.mid"

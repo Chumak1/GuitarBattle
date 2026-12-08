@@ -48,7 +48,7 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | POST | `/admin/songs/{id}/publish` | Bearer admin | публикация |
 | POST | `/admin/songs/{id}/unpublish` | Bearer admin | снятие с публикации |
 | DELETE | `/admin/songs/{id}` | Bearer admin | 204 |
-| POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив |
+| POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file`; MIDI `.mid`/`.midi` **или** Guitar Pro `.gp3`/`.gp4`/`.gp5`/`.gp`/`.gp7` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив; Guitar Pro конвертируется в Standard MIDI до сохранения, `.gpx` → 415, битый/пустой GP → 422 |
 | POST | `/admin/songs/{id}/files/audio/{role}` | Bearer admin, multipart `file`; `role`: `drums`, `bass`, `guitar`, `others`, `preview` | новый `SongFile`, активный; прежние версии роли — архив. `preview` — полный микс, не влияет на `readiness`/публикацию и не меняет `Song.version` |
 | DELETE | `/admin/songs/{id}/files/preview` | Bearer admin | 204, идемпотентно; удаляет все версии preview (файлы и строки), `Song.version` не меняется |
 | GET | `/admin/songs/{id}/files` | Bearer admin | все версии файлов; у каждой `is_active` |
@@ -1415,3 +1415,31 @@ PCM-чанками. Клиент — `Source/Audio/VoiceChat.*`, кнопка **
   (`AccountWindow`), `juce::FileChooser::launchAsync` и
   `ApiClient::postFileAsync("/profile/avatar", ...)` — без блокировки
   message thread; после ответа обновляется чип игрока.
+
+## Guitar Pro и мёртвые ноты
+
+- `POST /admin/songs/{id}/files/midi` принимает не только `.mid/.midi`, но и
+  Guitar Pro: `.gp3`, `.gp4`, `.gp5`, `.gp` и `.gp7` (лимит 20 МиБ). Файл
+  конвертируется в Standard MIDI **до** сохранения, в БД и на диск попадает
+  только MIDI с `role=midi`, `content_type=audio/midi`; `Song.version`
+  увеличивается как при обычной загрузке MIDI. Оригинальный GP-файл не
+  хранится.
+- Границы форматов: GP3/GP4/GP5 читает `PyGuitarPro==0.11` (LGPL-3.0-only);
+  GP7/GP8 (`.gp`, `.gp7`) — ZIP с `Content/score.gpif`, разбирается минимальным
+  GPIF-парсером `app/services/guitar_pro.py`. **`.gpx` (Guitar Pro 6) — это
+  проприетарный BCFZ-контейнер, не ZIP; он не поддерживается и возвращает 415
+  с просьбой экспортировать `.gp5` или `.gp`.**
+- В MIDI экспортируется **только лид-трек** — не-барабанный трек с наибольшим
+  числом нот. Клиент микширует все MIDI-треки в одну табулатуру, поэтому
+  добавление баса/ритм-гитары заставило бы игрока играть невидимые ноты.
+  Повторы и вольты не разворачиваются: каждая записанная в файле мера звучит
+  один раз.
+- В MIDI пишутся `set_tempo` и `time_signature`, изгибы — pitch wheel с
+  RPN 0,0 (диапазон 2 полутона); позиция изгиба переводится из GP
+  (GP5: point/12, GPIF: offset/100).
+- **Мёртвая нота:** note-on с `velocity = 1` на её ладовой высоте. Velocity 1
+  зарезервирована; все обычные ноты сервер ограничивает `>= 2`. Клиент
+  (`MidiParser`) ставит `TabNote::isMuted`, табулатура рисует `X`, а scoring
+  (`GameplayEngine::evaluateNote(..., muted=true)`, practice и duel) проверяет
+  только тайминг. GP5 `NoteType.dead` и GPIF `Property name="Muted"` дают этот
+  маркер; изгиб у мёртвой ноты не пишется.

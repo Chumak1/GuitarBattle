@@ -1429,6 +1429,15 @@ void MainComponent::setTargetFromMidiIndex(
 
     gameSession.setTargetNoteIndex(index);
 
+    // A dead note has no pitched target: the player sees the same X as in the
+    // tablature instead of a fret/note name.
+    if (gameSession.getMidiNotes()[index].isMuted)
+    {
+        gameSession.setTargetNote("X");
+        targetNoteLabel.setText("X", juce::dontSendNotification);
+        return;
+    }
+
     const int midi =
         gameSession.getMidiNotes()[index].midiNote;
 
@@ -1609,6 +1618,14 @@ void MainComponent::advanceTarget()
     juce::MessageManager::callAsync(
         [this, nextIndex]
         {
+            if (gameSession.getMidiNotes()[nextIndex].isMuted)
+            {
+                gameSession.setTargetNote("X");
+                targetNoteLabel.setText("X", juce::dontSendNotification);
+                targetNoteLabel.repaint();
+                return;
+            }
+
             const int midi =
                 gameSession.getMidiNotes()[nextIndex].midiNote;
 

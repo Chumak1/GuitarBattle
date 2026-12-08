@@ -166,6 +166,16 @@ void MainComponent::evaluatePracticeNote()
     if (index < 0 || index >= static_cast<int>(notes.size()))
         return;
 
+    const auto& expected = notes[static_cast<size_t>(index)];
+
+    // A dead/muted note is matched by timing only: the accepted attack is
+    // enough, no stable pitch is required.
+    if (expected.isMuted)
+    {
+        advancePracticeTarget(index);
+        return;
+    }
+
     const auto onsetSample =
         lastNoteOnSample.load(std::memory_order_relaxed);
     const auto pitchSample =
@@ -187,7 +197,6 @@ void MainComponent::evaluatePracticeNote()
     if (pitch <= minDetectedPitchHz || pitch > maxDetectedPitchHz)
         return;
 
-    const auto& expected = notes[static_cast<size_t>(index)];
     const int expectedMidi = expected.midiNote;
     const int detectedMidi = pitchDetector.frequencyToMidi(pitch);
 
@@ -357,9 +366,11 @@ void MainComponent::updatePracticeMode()
 
     const double pitch = practiceLastPitch.load(std::memory_order_relaxed);
 
+    const auto& heldNote = notes[static_cast<size_t>(heldIndex)];
+
     if (pitch > minDetectedPitchHz && pitch <= maxDetectedPitchHz
-        && pitchDetector.frequencyToMidi(pitch)
-            == notes[static_cast<size_t>(heldIndex)].midiNote)
+        && (heldNote.isMuted
+            || pitchDetector.frequencyToMidi(pitch) == heldNote.midiNote))
     {
         advancePracticeTarget(heldIndex);
     }

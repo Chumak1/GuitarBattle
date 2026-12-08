@@ -9,4 +9,5 @@ PyJWT==2.10.1
 email-validator==2.2.0
 python-multipart==0.0.20
 mido==1.3.3
+PyGuitarPro==0.11
 maxminddb==2.6.1

@@ -352,13 +352,19 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         for (auto& image : fretGlyphs)
             image = {};
 
+        mutedGlyph = {};
         fretGlyphRadius = noteRadius;
     }
 
-    const int glyphIndex = juce::jlimit(0,
-                                        static_cast<int>(fretGlyphs.size()) - 1,
-                                        note.fret);
-    auto& glyph = fretGlyphs[static_cast<size_t>(glyphIndex)];
+    // A dead/muted note is drawn as "X" instead of a fret number, exactly like
+    // Guitar Pro. It keeps the normal note circle, so the string/fret spacing
+    // is unchanged.
+    juce::Image& glyph = note.isMuted
+        ? mutedGlyph
+        : fretGlyphs[static_cast<size_t>(juce::jlimit(
+              0,
+              static_cast<int>(fretGlyphs.size()) - 1,
+              note.fret))];
 
     if (! glyph.isValid())
     {
@@ -367,7 +373,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         juce::Graphics glyphGraphics(glyph);
         glyphGraphics.setColour(UiColors::background);
         glyphGraphics.setFont(GameUi::heading(juce::jmax(10.0f, noteRadius * 1.05f)));
-        glyphGraphics.drawText(juce::String(note.fret),
+        glyphGraphics.drawText(note.isMuted ? juce::String("X")
+                                            : juce::String(note.fret),
                                glyph.getBounds().toFloat(),
                                juce::Justification::centred, false);
     }
@@ -377,8 +384,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                   juce::roundToInt(y - noteRadius));
 
     // A bend is drawn as an arrow above the fret digit plus the interval, so
-    // the player sees what the chart asks for before the note arrives.
-    if (note.hasBend())
+    // the player sees what the chart asks for before the note arrives. A dead
+    // note has no pitch to bend.
+    if (note.hasBend() && ! note.isMuted)
     {
         const auto bendColour = isPast ? colour.withAlpha(0.35f) : UiColors::accent;
 

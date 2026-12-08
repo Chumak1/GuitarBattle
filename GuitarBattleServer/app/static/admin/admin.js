@@ -1388,7 +1388,9 @@
     const key = role ? `${kind}-${role}` : kind;
     const label = ROLE_LABELS[role || kind] || kind;
     const icon = ROLE_ICONS[role || kind] || "bi-file-earmark";
-    const accept = kind === "midi" ? ".mid,.midi" : ".mp3,audio/mpeg";
+    const accept = kind === "midi"
+      ? ".mid,.midi,.gp3,.gp4,.gp5,.gp,.gp7,audio/midi"
+      : ".mp3,audio/mpeg";
     const files = versions || [];
     const uploadLabel = files.length ? "Заменить" : "Загрузить";
     const rows = files.length
@@ -1421,6 +1423,9 @@
             ${uploadLabel}
           </button>
         </div>
+        ${kind === "midi"
+          ? '<div class="form-hint mt-1">Guitar Pro (.gp3/.gp4/.gp5/.gp/.gp7) конвертируется в MIDI при загрузке. .gpx (Guitar Pro 6) не поддерживается.</div>'
+          : ""}
         <div class="progress upload-progress" hidden>
           <div class="progress-bar" data-progress-for="${escapeHtml(key)}" role="progressbar" style="width: 0%"></div>
         </div>
@@ -1665,12 +1670,22 @@
       return;
     }
     if (kind === "midi") {
-      if (!/\.(mid|midi)$/i.test(file.name)) {
-        showToast("Для MIDI нужен файл .mid или .midi.", "warning");
+      if (!/\.(mid|midi|gp3|gp4|gp5|gp|gp7)$/i.test(file.name)) {
+        if (/\.gpx$/i.test(file.name)) {
+          showToast(
+            "Guitar Pro 6 (.gpx) не поддерживается. Экспортируйте табулатуру в .gp5 или .gp.",
+            "warning",
+          );
+        } else {
+          showToast(
+            "Нужен файл .mid, .midi, .gp3, .gp4, .gp5, .gp или .gp7.",
+            "warning",
+          );
+        }
         return;
       }
       if (file.size > MAX_MIDI_BYTES) {
-        showToast("MIDI больше 20 МБ. Уменьшите файл или выберите другой.", "warning");
+        showToast("MIDI/Guitar Pro больше 20 МБ. Уменьшите файл или выберите другой.", "warning");
         return;
       }
     } else {

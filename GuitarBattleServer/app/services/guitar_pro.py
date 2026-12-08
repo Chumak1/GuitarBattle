@@ -1,0 +1,821 @@
+"""Guitar Pro import.
+
+The admin panel stores one active Standard MIDI file per song (``role=midi``).
+This module turns a Guitar Pro file into that MIDI file:
+
+* GP3/GP4/GP5 — parsed with :mod:`guitarpro` (PyGuitarPro, LGPL-3.0-only).
+* GP7/GP8 (``.gp`` / ``.gp7``) — ZIP archive with ``Content/score.gpif`` (GPIF
+  XML).  Only the parts needed for a playable chart are read: tempo, meter,
+  notes, dead notes and bends.
+
+Guitar Pro 6 (``.gpx``) is a proprietary ``BCFZ`` container, not a ZIP.  It is
+deliberately rejected with a clear error instead of being guessed at; admins
+should export the tab as ``.gp5`` or ``.gp``.
+
+The generated MIDI is the source of truth.  The original Guitar Pro file is not
+stored.  Only one melodic track is exported (the non-drum track with the most
+notes), because the client mixes every MIDI track into one playable chart:
+exporting a bass or a second guitar as backing would make the game demand notes
+the player cannot see on the lead tablature.
+
+Dead-note marker
+----------------
+A dead/muted note is written as a normal note-on with **velocity 1** at its
+fretted pitch.  Velocity 1 is reserved by the client for exactly this purpose:
+``MidiParser`` sets ``TabNote::isMuted`` and the tablature renders ``X`` while
+scoring matches the note by timing only.  Every other note is clamped to
+velocity >= 2 so a real Guitar Pro dynamic can never be mistaken for a dead
+note.
+"""
+from __future__ import annotations
+
+import io
+import math
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from xml.etree import ElementTree
+
+#: Extensions accepted by the admin upload route.
+GUITAR_PRO_EXTENSIONS = frozenset({".gp3", ".gp4", ".gp5", ".gp", ".gp7"})
+LEGACY_EXTENSIONS = frozenset({".gp3", ".gp4", ".gp5"})
+#: Guitar Pro 6 files use a proprietary BCFZ archive. Parsing them is not
+#: implemented; the error tells the admin what to do instead.
+UNSUPPORTED_EXTENSIONS = frozenset({".gpx"})
+
+MAX_GPIF_BYTES = 20 * 1024 * 1024
+_TICKS_PER_BEAT = 960
+#: GP5 stores one quarter note as 960 ticks (PyGuitarPro ``Duration.quarterTime``).
+_GP5_QUARTER_TICKS = 960.0
+
+
+class GuitarProError(ValueError):
+    """Base class for admin-facing Guitar Pro import errors."""
+
+
+class GuitarProUnsupportedFormat(GuitarProError):
+    """The extension is known, but this importer cannot read the format."""
+
+
+class GuitarProParseError(GuitarProError):
+    """The file has the right extension but cannot be parsed."""
+
+
+@dataclass
+class GuitarProNote:
+    start_beat: float
+    duration_beats: float
+    midi_note: int
+    muted: bool = False
+    bend_semitones: float = 0.0
+    bend_reach_beats: float = 0.0
+    velocity: int = 90
+
+
+@dataclass
+class GuitarProDocument:
+    bpm: float = 120.0
+    time_signature: tuple[int, int] = (4, 4)
+    time_signature_changes: list[tuple[float, int, int]] = field(default_factory=list)
+    tempo_changes: list[tuple[float, float]] = field(default_factory=list)
+    notes: list[GuitarProNote] = field(default_factory=list)
+
+
+def is_guitar_pro_filename(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in (
+        GUITAR_PRO_EXTENSIONS | UNSUPPORTED_EXTENSIONS
+    )
+
+
+def guitar_pro_to_midi(
+    data: bytes,
+    filename: str,
+    *,
+    fallback_bpm: float | None = None,
+) -> bytes:
+    """Convert Guitar Pro bytes into a Standard MIDI file.
+
+    Raises :class:`GuitarProUnsupportedFormat` for known but unsupported
+    formats (``.gpx``) and :class:`GuitarProParseError` for broken or empty
+    files.  The caller maps them to 415 and 422 respectively.
+    """
+    suffix = Path(filename or "").suffix.lower()
+    if suffix in UNSUPPORTED_EXTENSIONS:
+        raise GuitarProUnsupportedFormat(
+            "Guitar Pro 6 (.gpx) files are not supported. "
+            "Export the tab as .gp5 or .gp (Guitar Pro 7 or newer) and upload it again."
+        )
+    if suffix not in GUITAR_PRO_EXTENSIONS:
+        raise GuitarProUnsupportedFormat(
+            "Only .gp3, .gp4, .gp5, .gp and .gp7 Guitar Pro files are accepted"
+        )
+
+    if suffix in LEGACY_EXTENSIONS:
+        document = _parse_legacy_guitar_pro(data)
+    else:
+        document = _parse_gpif_zip(data)
+
+    if document.time_signature_changes and document.time_signature_changes[0][0] > 0.0:
+        document.time_signature_changes.insert(0, (0.0, *document.time_signature))
+    elif not document.time_signature_changes:
+        document.time_signature_changes = [(0.0, *document.time_signature)]
+
+    if not document.notes:
+        raise GuitarProParseError("Guitar Pro file contains no playable notes")
+
+    if fallback_bpm is not None and not _valid_bpm(document.bpm):
+        document.bpm = float(fallback_bpm)
+    if not _valid_bpm(document.bpm):
+        document.bpm = 120.0
+
+    return _build_midi(document)
+
+
+# ---------------------------------------------------------------------------
+# GP3/GP4/GP5 (PyGuitarPro)
+# ---------------------------------------------------------------------------
+def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
+    try:
+        import guitarpro
+    except ImportError as exc:  # pragma: no cover - deployment error
+        raise GuitarProParseError(
+            "Guitar Pro support is not installed on the server"
+        ) from exc
+
+    try:
+        song = guitarpro.parse(io.BytesIO(data))
+    except Exception as exc:
+        raise GuitarProParseError(
+            "Could not read the Guitar Pro 3/4/5 file; the file is damaged or not a Guitar Pro document"
+        ) from exc
+
+    document = GuitarProDocument()
+    if _valid_bpm(getattr(song, "tempo", None)):
+        document.bpm = float(song.tempo)
+
+    measure_headers = list(getattr(song, "measureHeaders", []) or [])
+    base_tick = float(
+        measure_headers[0].start if measure_headers else 0
+    )
+
+    # Meter changes are read from the measure headers, which are shared by all
+    # tracks; the first measure also supplies the document-level meter.
+    for header in measure_headers:
+        signature = getattr(header, "timeSignature", None)
+        if signature is None:
+            continue
+        numerator = int(getattr(signature, "numerator", 4) or 4)
+        denominator_value = getattr(getattr(signature, "denominator", None), "value", 4)
+        denominator = int(denominator_value or 4)
+        if numerator <= 0 or denominator <= 0:
+            continue
+        beat = max(0.0, (float(getattr(header, "start", 0)) - base_tick) / _GP5_QUARTER_TICKS)
+        if not document.time_signature_changes:
+            document.time_signature = (numerator, denominator)
+            document.time_signature_changes.append((beat, numerator, denominator))
+        elif (numerator, denominator) != document.time_signature_changes[-1][1:]:
+            document.time_signature_changes.append((beat, numerator, denominator))
+
+    track = _select_legacy_lead_track(song)
+    if track is None:
+        return document
+
+    for measure in getattr(track, "measures", []) or []:
+        for voice in getattr(measure, "voices", []) or []:
+            for beat in getattr(voice, "beats", []) or []:
+                start_tick = getattr(beat, "start", None)
+                duration = getattr(beat, "duration", None)
+                if start_tick is None or duration is None:
+                    continue
+                duration_ticks = float(getattr(duration, "time", 0) or 0)
+                if duration_ticks <= 0:
+                    continue
+                start_beat = max(
+                    0.0,
+                    (float(start_tick) - base_tick) / _GP5_QUARTER_TICKS,
+                )
+                duration_beats = duration_ticks / _GP5_QUARTER_TICKS
+
+                for note in getattr(beat, "notes", []) or []:
+                    parsed = _legacy_note_to_model(note, start_beat, duration_beats)
+                    if parsed is not None:
+                        document.notes.append(parsed)
+
+    document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
+    return document
+
+
+def _select_legacy_lead_track(song):
+    best = None
+    best_count = 0
+    for track in getattr(song, "tracks", []) or []:
+        if getattr(track, "isPercussionTrack", False):
+            continue
+        count = _count_legacy_notes(track)
+        if count > best_count:
+            best = track
+            best_count = count
+    if best is not None:
+        return best
+    # A file with only percussion tracks is not playable as a guitar chart,
+    # but returning the first track keeps the "no notes" error accurate.
+    tracks = list(getattr(song, "tracks", []) or [])
+    return tracks[0] if tracks else None
+
+
+def _count_legacy_notes(track) -> int:
+    count = 0
+    for measure in getattr(track, "measures", []) or []:
+        for voice in getattr(measure, "voices", []) or []:
+            for beat in getattr(voice, "beats", []) or []:
+                for note in getattr(beat, "notes", []) or []:
+                    if _legacy_note_type_name(note) in {"normal", "dead"}:
+                        count += 1
+    return count
+
+
+def _legacy_note_type_name(note) -> str:
+    note_type = getattr(note, "type", None)
+    return str(getattr(note_type, "name", note_type or "")).lower()
+
+
+def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | None:
+    note_type = _legacy_note_type_name(note)
+    if note_type not in {"normal", "dead"}:
+        # Tied notes continue the previous note; exporting them as separate
+        # attacks would make the client demand the same pitch twice.
+        return None
+
+    try:
+        midi_note = int(note.realValue)
+    except Exception:
+        return None
+
+    if not 0 <= midi_note <= 127:
+        return None
+
+    velocity = int(getattr(note, "velocity", 90) or 90)
+    result = GuitarProNote(
+        start_beat=start_beat,
+        duration_beats=duration_beats,
+        midi_note=midi_note,
+        muted=note_type == "dead",
+        velocity=velocity,
+    )
+
+    if not result.muted:
+        bend = getattr(getattr(note, "effect", None), "bend", None)
+        if bend is not None:
+            points = list(getattr(bend, "points", []) or [])
+            if points:
+                values = [float(getattr(point, "value", 0) or 0) for point in points]
+                peak = max(values)
+                if peak >= 1.0:
+                    # GP bend points are stored in quarter tones: 4 = 2 semitones.
+                    result.bend_semitones = peak / 2.0
+                    if values[0] >= 1.0:
+                        # Pre-bend: the string is already pulled at the attack.
+                        result.bend_semitones = values[0] / 2.0
+                        result.bend_reach_beats = 0.0
+                    else:
+                        for point, value in zip(points, values):
+                            if value >= peak:
+                                position = float(getattr(point, "position", 0) or 0)
+                                result.bend_reach_beats = duration_beats * max(
+                                    0.0, min(1.0, position / 12.0)
+                                )
+                                break
+    return result
+
+
+# ---------------------------------------------------------------------------
+# GP7/GP8 (.gp / .gp7 ZIP + Content/score.gpif)
+# ---------------------------------------------------------------------------
+def _parse_gpif_zip(data: bytes) -> GuitarProDocument:
+    if not data.startswith(b"PK"):
+        raise GuitarProParseError(
+            "The .gp/.gp7 file is not a ZIP archive; it is damaged or not a Guitar Pro 7+ document"
+        )
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            info = _find_gpif_member(archive)
+            if info is None:
+                raise GuitarProParseError(
+                    "Guitar Pro archive does not contain Content/score.gpif"
+                )
+            if info.file_size > MAX_GPIF_BYTES:
+                raise GuitarProParseError("Guitar Pro score is too large to import")
+            raw_xml = archive.read(info)
+    except GuitarProParseError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        NotImplementedError,
+        RuntimeError,
+        OSError,
+    ) as exc:
+        raise GuitarProParseError(
+            "Could not read the Guitar Pro ZIP archive; the file is damaged"
+        ) from exc
+
+    if b"<!DOCTYPE" in raw_xml.upper() or b"<!ENTITY" in raw_xml.upper():
+        raise GuitarProParseError("Guitar Pro score contains a forbidden XML declaration")
+
+    try:
+        root = ElementTree.fromstring(raw_xml)
+    except ElementTree.ParseError as exc:
+        raise GuitarProParseError("Could not parse the Guitar Pro score XML") from exc
+
+    # GPIF normally has no namespace, but some exporters add one. Local-name
+    # matching keeps the reader independent of that detail.
+    for element in root.iter():
+        if isinstance(element.tag, str) and element.tag.startswith("{"):
+            element.tag = element.tag.split("}", 1)[1]
+
+    return _GpifReader(root).read()
+
+
+def _find_gpif_member(archive: zipfile.ZipFile):
+    for info in archive.infolist():
+        if info.filename.lower() == "content/score.gpif":
+            return info
+    return None
+
+
+class _GpifReader:
+    """Minimal GPIF reader: tempo, meter, lead track notes, dead notes, bends."""
+
+    _NOTE_VALUES = {
+        "long": 16.0,
+        "doublewhole": 8.0,
+        "whole": 4.0,
+        "half": 2.0,
+        "quarter": 1.0,
+        "eighth": 0.5,
+        "16th": 0.25,
+        "32nd": 0.125,
+        "64th": 0.0625,
+        "128th": 0.03125,
+        "256th": 0.015625,
+    }
+
+    def __init__(self, root: ElementTree.Element):
+        self.root = root
+        self.rhythms: dict[str, float] = {}
+        self.notes: dict[str, ElementTree.Element] = {}
+        self.beats: dict[str, ElementTree.Element] = {}
+        self.voices: dict[str, ElementTree.Element] = {}
+        self.bars: dict[str, ElementTree.Element] = {}
+        self.master_starts: list[float] = []
+        self.master_lengths: list[float] = []
+        self.bars_of_master: list[list[str]] = []
+        #: ``(track_index, staff_index) -> [(master_bar_index, bar_id), ...]``
+        self.bars_for_staff: dict[tuple[int, int], list[tuple[int, str]]] = {}
+
+    def read(self) -> GuitarProDocument:
+        document = GuitarProDocument()
+        self._read_rhythms()
+        self._read_ids("Notes", "Note", self.notes)
+        self._read_ids("Beats", "Beat", self.beats)
+        self._read_ids("Voices", "Voice", self.voices)
+        self._read_ids("Bars", "Bar", self.bars)
+
+        self._read_master_bars(document)
+        self._read_tempo(document)
+
+        tracks = self._find_all("Tracks/Track")
+        self._map_bars_to_staves(tracks)
+
+        best_notes: list[GuitarProNote] = []
+        for track_index, track in enumerate(tracks):
+            if self._is_drum_track(track):
+                continue
+            track_notes = self._read_track(track_index, track)
+            if len(track_notes) > len(best_notes):
+                best_notes = track_notes
+        document.notes = best_notes
+        document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
+        return document
+
+    # -- helpers ---------------------------------------------------------
+    def _find_all(self, path: str):
+        return self.root.findall(path)
+
+    def _read_ids(self, container: str, item: str, target: dict) -> None:
+        node = self.root.find(container)
+        if node is None:
+            return
+        for child in node.findall(item):
+            identifier = child.get("id")
+            if identifier is not None:
+                target[identifier] = child
+
+    def _read_rhythms(self) -> None:
+        node = self.root.find("Rhythms")
+        if node is None:
+            return
+        for rhythm in node.findall("Rhythm"):
+            identifier = rhythm.get("id")
+            if identifier is None:
+                continue
+            value = 1.0
+            note_value = rhythm.findtext("NoteValue")
+            if note_value:
+                value = self._NOTE_VALUES.get(note_value.strip().lower(), 1.0)
+            dots_node = rhythm.find("AugmentationDot")
+            if dots_node is not None:
+                try:
+                    dots = max(0, int(dots_node.get("count", "0") or 0))
+                except ValueError:
+                    dots = 0
+                if dots > 0:
+                    value *= 2.0 - 2.0 ** (-dots)
+            tuplet = rhythm.find("PrimaryTuplet")
+            if tuplet is not None:
+                try:
+                    numerator = int(tuplet.get("num", "0") or 0)
+                    denominator = int(tuplet.get("den", "0") or 0)
+                except ValueError:
+                    numerator = denominator = 0
+                if numerator > 0 and denominator > 0:
+                    value *= denominator / numerator
+            self.rhythms[identifier] = value
+
+    def _read_master_bars(self, document: GuitarProDocument) -> None:
+        node = self.root.find("MasterBars")
+        if node is None:
+            return
+        beat = 0.0
+        first = True
+        for master_bar in node.findall("MasterBar"):
+            numerator, denominator = 4, 4
+            time_text = (master_bar.findtext("Time") or "").strip()
+            if "/" in time_text:
+                try:
+                    numerator_text, denominator_text = time_text.split("/", 1)
+                    numerator = int(numerator_text)
+                    denominator = int(denominator_text)
+                except ValueError:
+                    numerator, denominator = 4, 4
+            if numerator <= 0 or denominator <= 0:
+                numerator, denominator = 4, 4
+            length = numerator * 4.0 / denominator
+            self.master_starts.append(beat)
+            self.master_lengths.append(length)
+            self.bars_of_master.append(
+                _split_ids(master_bar.findtext("Bars") or "")
+            )
+            if first:
+                document.time_signature = (numerator, denominator)
+                document.time_signature_changes.append((beat, numerator, denominator))
+                first = False
+            elif (numerator, denominator) != document.time_signature_changes[-1][1:]:
+                document.time_signature_changes.append((beat, numerator, denominator))
+            beat += length
+
+    def _read_tempo(self, document: GuitarProDocument) -> None:
+        automations = self.root.find("MasterTrack/Automations")
+        if automations is None:
+            return
+        for automation in automations.findall("Automation"):
+            if (automation.findtext("Type") or "").strip() != "Tempo":
+                continue
+            value_text = (automation.findtext("Value") or "").strip()
+            parts = value_text.split()
+            try:
+                bpm = float(parts[0]) if parts else 0.0
+            except ValueError:
+                continue
+            if not _valid_bpm(bpm):
+                continue
+            try:
+                bar_index = int((automation.findtext("Bar") or "0").strip())
+                position = float((automation.findtext("Position") or "0").strip())
+            except ValueError:
+                bar_index, position = 0, 0.0
+            if 0 <= bar_index < len(self.master_starts):
+                beat = self.master_starts[bar_index] + max(
+                    0.0, min(1.0, position)
+                ) * self.master_lengths[bar_index]
+            else:
+                beat = 0.0
+            document.tempo_changes.append((beat, bpm))
+            if len(document.tempo_changes) == 1:
+                document.bpm = bpm
+
+        document.tempo_changes.sort(key=lambda item: item[0])
+        if document.tempo_changes:
+            document.bpm = document.tempo_changes[0][1]
+            if document.tempo_changes[0][0] > 0.0:
+                # The first written tempo applies from the start of the song.
+                document.tempo_changes.insert(0, (0.0, document.bpm))
+
+    def _is_drum_track(self, track: ElementTree.Element) -> bool:
+        instrument_type = (track.findtext("InstrumentSet/Type") or "").lower()
+        name = (track.findtext("Name") or "").lower()
+        if "drum" in instrument_type or "percussion" in instrument_type:
+            return True
+        if "drum" in name or "percussion" in name:
+            return True
+        return False
+
+    def _map_bars_to_staves(self, tracks: list[ElementTree.Element]) -> None:
+        """Distribute the flat ``MasterBar/Bars`` list over tracks and staves.
+
+        GPIF stores one flat bar-id list per master bar.  The list is read as
+        track 0 staff 0, track 0 staff 1, ..., track 1 staff 0, ...; ``-1``
+        marks an empty bar and skips to the next track.
+        """
+        staves_per_track = [
+            max(1, len(track.findall("Staves/Staff"))) for track in tracks
+        ]
+        for master_index, bar_ids in enumerate(self.bars_of_master):
+            track_index = 0
+            staff_index = 0
+            for bar_id in bar_ids:
+                if bar_id == "-1":
+                    track_index += 1
+                    staff_index = 0
+                    continue
+                if track_index >= len(tracks):
+                    break
+                key = (track_index, staff_index)
+                self.bars_for_staff.setdefault(key, []).append((master_index, bar_id))
+                staff_index += 1
+                if staff_index >= staves_per_track[track_index]:
+                    staff_index = 0
+                    track_index += 1
+
+    def _read_track(
+        self, track_index: int, track: ElementTree.Element
+    ) -> list[GuitarProNote]:
+        result: list[GuitarProNote] = []
+        staves = track.findall("Staves/Staff")
+        for staff_index, staff in enumerate(staves):
+            tuning = self._read_tuning(staff)
+            for master_index, bar_id in self.bars_for_staff.get(
+                (track_index, staff_index), []
+            ):
+                if master_index >= len(self.master_starts):
+                    continue
+                bar = self.bars.get(bar_id)
+                if bar is None:
+                    continue
+                voice_ids = _split_ids(bar.findtext("Voices") or "")
+                voice_id = next(
+                    (item for item in voice_ids if item not in ("", "-1")), None
+                )
+                if voice_id is None:
+                    continue
+                voice = self.voices.get(voice_id)
+                if voice is None:
+                    continue
+                beat_ids = _split_ids(voice.findtext("Beats") or "")
+                cursor = self.master_starts[master_index]
+                for beat_id in beat_ids:
+                    beat = self.beats.get(beat_id)
+                    if beat is None:
+                        continue
+                    rhythm_node = beat.find("Rhythm")
+                    rhythm_id = rhythm_node.get("ref") if rhythm_node is not None else None
+                    duration = self.rhythms.get(rhythm_id or "", 1.0)
+                    if duration <= 0.0:
+                        duration = 1.0
+                    note_container = beat.find("Notes")
+                    note_ids = _split_ids(
+                        note_container.text if note_container is not None else ""
+                    )
+                    for note_id in note_ids:
+                        note_node = self.notes.get(note_id)
+                        if note_node is None:
+                            continue
+                        parsed = self._read_note(
+                            note_node, cursor, duration, tuning
+                        )
+                        if parsed is not None:
+                            result.append(parsed)
+                    cursor += duration
+        return result
+
+    def _read_tuning(self, staff: ElementTree.Element) -> list[int]:
+        for prop in staff.findall("Properties/Property"):
+            if prop.get("name") != "Tuning":
+                continue
+            pitches_text = (prop.findtext("Pitches") or "").strip()
+            if not pitches_text:
+                return []
+            try:
+                values = [int(part) for part in pitches_text.split()]
+            except ValueError:
+                return []
+            # GPIF lists tuning from the lowest string to the highest; the
+            # model stores string 1 (high E) first.
+            return list(reversed(values))
+        return []
+
+    def _read_note(
+        self,
+        note: ElementTree.Element,
+        start_beat: float,
+        duration_beats: float,
+        tuning: list[int],
+    ) -> GuitarProNote | None:
+        if (note.find("Tie") is not None
+                and (note.find("Tie").get("destination") or "").lower() == "true"):
+            return None
+
+        properties: dict[str, ElementTree.Element] = {}
+        for prop in note.findall("Properties/Property"):
+            name = prop.get("name")
+            if name:
+                properties[name] = prop
+
+        muted = _property_enabled(properties.get("Muted"))
+        midi_note = _property_int(properties.get("Midi"), "Number")
+        string_value = _property_int(properties.get("String"), "String")
+        fret = _property_int(properties.get("Fret"), "Fret")
+
+        if midi_note is None and string_value is not None and fret is not None:
+            if 0 <= string_value < len(tuning):
+                midi_note = tuning[string_value] + fret
+        if midi_note is None or not 0 <= midi_note <= 127:
+            return None
+
+        result = GuitarProNote(
+            start_beat=max(0.0, start_beat),
+            duration_beats=max(0.0, duration_beats),
+            midi_note=midi_note,
+            muted=muted,
+        )
+        if not muted and _property_enabled(properties.get("Bended")):
+            origin = _property_float(properties.get("BendOriginValue"))
+            destination = _property_float(properties.get("BendDestinationValue"))
+            origin_offset = _property_float(properties.get("BendDestinationOffset"))
+            # GPIF bend values use 25 units per quarter tone: 50 = 1 semitone.
+            if origin is not None and origin >= 25.0:
+                result.bend_semitones = origin / 50.0
+                result.bend_reach_beats = 0.0
+            elif destination is not None and destination >= 25.0:
+                result.bend_semitones = destination / 50.0
+                offset = 0.0 if origin_offset is None else origin_offset
+                result.bend_reach_beats = duration_beats * max(
+                    0.0, min(1.0, offset / 100.0)
+                )
+        return result
+
+
+def _split_ids(value: str) -> list[str]:
+    return [part for part in value.replace("\n", " ").split() if part]
+
+
+def _property_enabled(prop: ElementTree.Element | None) -> bool:
+    if prop is None:
+        return False
+    return prop.find("Enable") is not None
+
+
+def _property_int(prop: ElementTree.Element | None, child: str) -> int | None:
+    if prop is None:
+        return None
+    try:
+        return int((prop.findtext(child) or "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _property_float(prop: ElementTree.Element | None) -> float | None:
+    if prop is None:
+        return None
+    text = (prop.findtext("Float") or prop.findtext("Number") or "").strip()
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+# ---------------------------------------------------------------------------
+# MIDI generation
+# ---------------------------------------------------------------------------
+def _build_midi(document: GuitarProDocument) -> bytes:
+    import mido
+
+    midi = mido.MidiFile(type=1, ticks_per_beat=_TICKS_PER_BEAT)
+    conductor_events: list[tuple[int, int, mido.Message]] = []
+    lead_events: list[tuple[int, int, mido.Message]] = []
+
+    def add_conductor(tick: float, order: int, message) -> None:
+        conductor_events.append((_tick(tick), order, message))
+
+    def add_lead(tick: float, order: int, message) -> None:
+        lead_events.append((_tick(tick), order, message))
+
+    add_conductor(0.0, 0, mido.MetaMessage("track_name", name="Conductor"))
+    add_conductor(0.0, 1, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(document.bpm)))
+    for beat, bpm in document.tempo_changes:
+        if _valid_bpm(bpm):
+            add_conductor(beat, 1, mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm)))
+
+    for beat, numerator, denominator in document.time_signature_changes:
+        add_conductor(
+            beat,
+            2,
+            mido.MetaMessage(
+                "time_signature",
+                numerator=numerator,
+                denominator=denominator,
+                clocks_per_click=24,
+                notated_32nd_notes_per_beat=8,
+            ),
+        )
+
+    # RPN 0,0 with value 2 tells the client that a full pitch-wheel swing is
+    # two semitones, matching the General MIDI default it already assumes.
+    add_lead(0.0, 0, mido.Message("control_change", channel=0, control=101, value=0))
+    add_lead(0.0, 0, mido.Message("control_change", channel=0, control=100, value=0))
+    add_lead(0.0, 0, mido.Message("control_change", channel=0, control=6, value=2))
+
+    max_tick = 0
+    for note in document.notes:
+        start_tick = _tick(note.start_beat)
+        duration_ticks = max(1, _tick(note.duration_beats))
+        end_tick = start_tick + duration_ticks
+        max_tick = max(max_tick, end_tick)
+
+        velocity = 1 if note.muted else max(2, min(127, note.velocity or 90))
+        add_lead(
+            note.start_beat,
+            20,
+            mido.Message("note_on", channel=0, note=note.midi_note, velocity=velocity),
+        )
+        add_lead(
+            note.start_beat + note.duration_beats,
+            30,
+            mido.Message("note_off", channel=0, note=note.midi_note, velocity=0),
+        )
+
+        if note.muted or note.bend_semitones < 0.5:
+            # Reset a bend left by an earlier note before this attack.
+            add_lead(note.start_beat, 9, _pitch_wheel(0.0))
+            continue
+
+        target = note.bend_semitones
+        if note.bend_reach_beats <= 0.01:
+            # Pre-bend: the wheel is already at the target when the note starts.
+            add_lead(note.start_beat, 9, _pitch_wheel(target))
+        else:
+            add_lead(note.start_beat, 9, _pitch_wheel(0.0))
+            add_lead(
+                note.start_beat + note.bend_reach_beats,
+                15,
+                _pitch_wheel(target),
+            )
+
+    # End both tracks after the last event, not only after the last note: a
+    # tempo or meter change can sit beyond the final note.
+    max_tick = max(
+        [max_tick]
+        + [tick for tick, _order, _message in conductor_events + lead_events]
+    )
+    add_conductor(max_tick, 99, mido.MetaMessage("end_of_track"))
+    add_lead(max_tick, 99, mido.MetaMessage("end_of_track"))
+
+    conductor = mido.MidiTrack()
+    lead = mido.MidiTrack()
+    midi.tracks.append(conductor)
+    midi.tracks.append(lead)
+    _fill_track(conductor, conductor_events)
+    _fill_track(lead, lead_events)
+
+    buffer = io.BytesIO()
+    midi.save(file=buffer)
+    return buffer.getvalue()
+
+
+def _tick(beats: float) -> int:
+    return max(0, int(round(float(beats) * _TICKS_PER_BEAT)))
+
+
+def _pitch_wheel(semitones: float):
+    import mido
+
+    # The RPN above sets a two-semitone range, so one semitone is half of the
+    # 8192-unit positive range.
+    value = int(round(8192.0 * (semitones / 2.0)))
+    return mido.Message("pitchwheel", channel=0, pitch=max(-8192, min(8191, value)))
+
+
+def _fill_track(track, events: list[tuple[int, int, object]]) -> None:
+    previous_tick = 0
+    for tick, _order, message in sorted(events, key=lambda item: (item[0], item[1])):
+        track.append(message.copy(time=max(0, tick - previous_tick)))
+        previous_tick = tick
+
+
+def _valid_bpm(value) -> bool:
+    try:
+        bpm = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(bpm) and 20.0 <= bpm <= 400.0

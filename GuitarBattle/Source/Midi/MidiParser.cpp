@@ -464,6 +464,9 @@ void MidiParser::processTrack(
         int midiNote = 0;
         double startBeat = 0.0;
         int channel = 1;
+        // Velocity is kept only to recognise the dead-note marker: velocity 1
+        // is reserved for a muted attack, every real note is >= 2.
+        int velocity = 0;
         // Pitch-wheel position (in semitones) when the note started, and the
         // highest position seen while it sounded. A Guitar Pro bend arrives as
         // a ramp of pitch-wheel events, so the peak names the bend target.
@@ -556,6 +559,7 @@ void MidiParser::processTrack(
                 time / ticksPerQuarterNote;
 
             active.channel = channel;
+            active.velocity = message.getVelocity();
             active.startBend = channelBend[channelIndex];
             active.peakBend = active.startBend;
             active.peakBendBeat = active.startBeat;
@@ -597,23 +601,31 @@ void MidiParser::processTrack(
                     note.startBeat = active.startBeat;
                     note.durationBeats = durationBeats;
 
+                    // Velocity 1 is the reserved dead-note marker written by
+                    // the server when a Guitar Pro note is muted. The pitch is
+                    // kept for tab placement, but the note is not pitched.
+                    note.isMuted = active.velocity <= 1;
+
                     // A pre-bent note (the wheel was already up at note-on) is
                     // written at its bent pitch; a normal bend climbs from the
-                    // written note to the peak.
-                    if (active.startBend >= 0.5)
+                    // written note to the peak. A muted note cannot bend.
+                    if (! note.isMuted)
                     {
-                        note.bendSemitones = active.startBend;
-                        note.bendReachBeats = 0.0;
-                    }
-                    else
-                    {
-                        const double peak = active.peakBend - active.startBend;
-
-                        if (peak >= 0.5)
+                        if (active.startBend >= 0.5)
                         {
-                            note.bendSemitones = peak;
-                            note.bendReachBeats = juce::jmax(
-                                0.0, active.peakBendBeat - active.startBeat);
+                            note.bendSemitones = active.startBend;
+                            note.bendReachBeats = 0.0;
+                        }
+                        else
+                        {
+                            const double peak = active.peakBend - active.startBend;
+
+                            if (peak >= 0.5)
+                            {
+                                note.bendSemitones = peak;
+                                note.bendReachBeats = juce::jmax(
+                                    0.0, active.peakBendBeat - active.startBeat);
+                            }
                         }
                     }
 

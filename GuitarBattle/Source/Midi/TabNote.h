@@ -12,6 +12,12 @@ struct TabNote
 
     int fret = 0;
 
+    // A dead/muted note (Guitar Pro "X"): the chart has an attack but no
+    // pitched note. MIDI velocity 1 is reserved as the marker; every real note
+    // is >= 2. The tablature draws X and scoring matches this note by timing
+    // only, without requiring ``midiNote``.
+    bool isMuted = false;
+
     // Suggested fretting-hand finger: 0=open string, 1=index, 2=middle, 3=ring, 4=pinky.
     int finger = 0;
 

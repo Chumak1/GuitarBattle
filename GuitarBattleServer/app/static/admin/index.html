@@ -171,7 +171,7 @@
         <div>
           <div class="eyebrow">Управление контентом</div>
           <h1 class="page-title">Песни</h1>
-          <p class="page-subtitle">Создавайте черновики, загружайте MIDI и аудио, публикуйте готовые песни.</p>
+          <p class="page-subtitle">Создавайте черновики, загружайте MIDI или Guitar Pro и аудио, публикуйте готовые песни.</p>
         </div>
         <div class="d-flex gap-2">
           <button id="refreshButton" class="btn btn-outline-light" type="button">
@@ -325,7 +325,7 @@
           <div id="emptyState" class="empty-state" hidden>
             <div class="empty-icon"><i class="bi bi-music-note-list"></i></div>
             <h2>Песен пока нет</h2>
-            <p>Создайте первую песню, загрузите MIDI и стемы — после этого её можно будет опубликовать.</p>
+            <p>Создайте первую песню, загрузите MIDI или Guitar Pro и стемы — после этого её можно будет опубликовать.</p>
             <button id="emptyNewSongButton" class="btn btn-warning" type="button">
               <i class="bi bi-plus-lg me-1"></i>Создать песню
             </button>
@@ -2094,7 +2094,9 @@
           <div id="filesBody" class="mt-4"></div>
           <div id="analysisPanel" class="mt-3"></div>
           <p class="form-hint mb-0 mt-4">
-            MIDI — до 20 МБ (.mid, .midi). Аудио — только MP3, до 100 МБ на стем.
+            MIDI или Guitar Pro — до 20 МБ (.mid, .midi, .gp3, .gp4, .gp5, .gp, .gp7).
+            Guitar Pro конвертируется в MIDI при загрузке; .gpx (Guitar Pro 6) не поддерживается.
+            Аудио — только MP3, до 100 МБ на стем.
             Публикация требует MIDI и все четыре стема: drums, bass, guitar, others.
             Preview Song — полный микс для неигровых экранов: не входит в готовность и не требуется для публикации.
           </p>

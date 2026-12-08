@@ -51,6 +51,8 @@ private:
     // Pre-rendered fret digits: laying out text for every visible note on every
     // frame was the dominant cost on dense, fast charts.
     std::array<juce::Image, 32> fretGlyphs;
+    // Dead note glyph ("X", Guitar Pro style), cached for the same radius.
+    juce::Image mutedGlyph;
     float fretGlyphRadius = 0.0f;
 
     // Adaptive repaint rate: 120 Hz halves the scroll step on fast charts when
