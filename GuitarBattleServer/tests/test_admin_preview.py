@@ -146,11 +146,11 @@ def test_draft_is_not_returned_by_an_invalid_token(
         params={"include_drafts": 1, "limit": 100},
         headers=helpers.auth_headers("not-a-real-token"),
     )
-    # A broken token must not turn a public read into an error.
-    assert response.status_code == 200, response.text
-    assert {item["slug"] for item in response.json()["items"]} == {
-        published_song["slug"]
-    }
+    # A stale/expired access token is a deterministic 401 on song reads: the
+    # desktop client refreshes once and retries, instead of silently losing its
+    # drafts. An older client never sends the header, so this cannot break it.
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == "Invalid or expired access token"
 
 
 # ---------------------------------------------------------------------------

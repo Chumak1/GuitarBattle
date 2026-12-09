@@ -33,17 +33,21 @@ class SongStemsResponse(BaseModel):
 
 
 class SongAssetsResponse(BaseModel):
-    """One stable shape for the MIDI file and all four MP3 stems."""
+    """One stable shape for the MIDI file, the stems and the instrumental."""
 
     midi: SongFileResponse | None = None
     stems: SongStemsResponse = Field(default_factory=SongStemsResponse)
+    #: Full-mix MP3 used when ``audio_mode == "instrumental"``. Additive: an
+    #: older server omits it, an older client ignores it.
+    instrumental: SongFileResponse | None = None
 
 
 class SongReadinessResponse(BaseModel):
     """Asset completeness for players and admins.
 
     ``is_playable`` only requires MIDI, so a MIDI-only song remains usable.
-    ``is_complete`` and ``publish_ready`` additionally require all four stems.
+    ``is_complete`` / ``publish_ready`` require MIDI plus the audio selected by
+    ``audio_mode``: the four stems (``stems``) or one ``instrumental`` MP3.
     """
 
     state: Literal["empty", "midi_only", "partial", "complete"] = "empty"
@@ -54,6 +58,8 @@ class SongReadinessResponse(BaseModel):
     is_playable: bool = False
     is_complete: bool = False
     publish_ready: bool = False
+    #: Audio mode the check was performed for (echo of ``songs.audio_mode``).
+    audio_mode: str = "stems"
 
 
 class SongSummaryResponse(BaseModel):
@@ -80,6 +86,12 @@ class SongSummaryResponse(BaseModel):
     #: for them (``include_drafts=1``). Older clients ignore the field and keep
     #: seeing the published catalogue only.
     is_published: bool = True
+    #: Additive: ``True`` for a published song that is restricted to its tester
+    #: list. The catalogue draws a ``TEST`` badge; an older client ignores it.
+    is_test: bool = False
+    #: Additive: ``stems`` (four instrument tracks, the default) or
+    #: ``instrumental`` (one full-mix MP3). Absence means ``stems``.
+    audio_mode: str = "stems"
     #: Absolute URL of the optional full-mix preview (``role = "preview"``),
     #: or ``None`` when the song has no preview. Additive field: the catalogue
     #: and gameplay keep working without it.

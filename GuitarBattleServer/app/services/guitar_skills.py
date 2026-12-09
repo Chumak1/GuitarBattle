@@ -55,10 +55,11 @@ from app.models.guitar_skills import (
     GuitarSkillsHistory,
     UserGuitarSkills,
 )
-from app.models.song import Song, SongFile
+from app.models.song import Song, SongAccess, SongFile
 from app.models.song_midi import SongMidiAnalysis
 from app.models.user import User
 from app.services import duel_rules
+from app.services.song_access import not_test_song_clause, public_song_clause
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ def compute_median_note_count(db: Session) -> int | None:
         .where(
             SongFile.role == "midi",
             SongFile.is_active.is_(True),
-            Song.is_published.is_(True),
+            public_song_clause(),
             Song.daily_weekday.is_(None),
             Song.archived_at.is_(None),
             SongMidiAnalysis.note_count > 0,
@@ -231,7 +232,7 @@ def compute_median_note_count(db: Session) -> int | None:
             GameSession.mode.in_(SOLO_MODES),
             Score.notes_total.isnot(None),
             Score.notes_total > 0,
-            Song.is_published.is_(True),
+            public_song_clause(),
             Song.daily_weekday.is_(None),
             Song.archived_at.is_(None),
         )
@@ -817,6 +818,14 @@ def record_solo_event(
     """Store the ranked event of one finished solo attempt (idempotent)."""
     if session.mode not in SOLO_MODES:
         return False
+    # A published *test* song is not part of the public catalogue yet, so an
+    # attempt on it must not enter the ranked history or the Guitar Skills
+    # leaderboard. The score row itself is still saved for the tester.
+    if (
+        db.scalar(select(SongAccess.id).where(SongAccess.song_id == song.id).limit(1))
+        is not None
+    ):
+        return False
     completion = float(score.completion_percent or 0.0)
     if completion < MIN_RANKED_COMPLETION:
         return False
@@ -1375,6 +1384,10 @@ def backfill_events(db: Session) -> dict[str, int]:
             GameSession.mode.in_(SOLO_MODES),
             GameSession.status == "finished",
             Score.completion_percent >= MIN_RANKED_COMPLETION,
+            # A test song never enters the ranked history: its events are not
+            # backfilled and do not affect Guitar Skills. Archived/unpublished
+            # songs stay, exactly as before (their results are history).
+            not_test_song_clause(),
         )
     ).all()
     solo_values: list[dict[str, Any]] = []
@@ -1490,6 +1503,9 @@ def _legacy_rating_subquery():
             GameSession.status == "finished",
             GameSession.mode == "normal",
             Song.daily_weekday.is_(None),
+            # Hidden/archived songs keep their earned rating; only a test song,
+            # which is not public yet, is excluded.
+            not_test_song_clause(),
         )
         .group_by(GameSession.user_id, GameSession.song_id)
         .subquery()

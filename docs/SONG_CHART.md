@@ -1,0 +1,104 @@
+# Song chart: the source of truth for tabs and techniques
+
+## Why
+
+MIDI has no way to describe hammer-on, pull-off, slide or a dead note as chart
+semantics. Converting Guitar Pro to MIDI and parsing the MIDI back therefore
+loses exactly the information the player needs to see. The chart is the new
+source of truth for **tabs and scoring**; MIDI remains the audio/backing file.
+
+## Flow
+
+### Guitar Pro upload
+1. The admin uploads `.gp3/.gp4/.gp5/.gp/.gp7`.
+2. The server parses it into a chart: string, fret, start beat, duration,
+   techniques (H/P, slide, dead, bend).
+3. The server also generates the MIDI backing from the chart.
+4. The chart is stored and versioned; the editor opens it fully annotated.
+
+### MIDI upload
+1. The admin uploads `.mid/.midi`.
+2. The server parses the notes and auto-maps pitches to string/fret as a first
+   approximation.
+3. The chart is stored; the editor is used to correct string/fret and add
+   techniques.
+4. The MIDI stays as the audio backing.
+
+### Editor save
+1. The admin edits notes, timing, string/fret and techniques.
+2. The server validates the chart, regenerates the MIDI backing and bumps the
+   song version.
+3. Clients re-download the chart and the MIDI.
+
+### Game
+The client downloads:
+- the **chart** for the tablature, techniques and scoring;
+- the **MIDI** for the backing/audio (as today);
+- stems or the single instrumental according to `audio_mode`.
+
+The client builds `TabNote` from the chart. If a song has no chart (older
+server), it falls back to the current MIDI parsing. The server can generate a
+chart from every existing MIDI so no song is left behind.
+
+## File format (`ffchart`)
+
+JSON, versioned. The public endpoint returns it with the song detail or as a
+separate document; the admin endpoint returns the same shape plus editor
+metadata.
+
+```json
+{
+  "format": "ffchart",
+  "revision": 3,
+  "source": "guitar_pro",
+  "tuning": [64, 59, 55, 50, 45, 40],
+  "capo": 0,
+  "tempo": 120,
+  "time_signature": [4, 4],
+  "tempo_changes": [{ "beat": 0, "bpm": 120 }],
+  "time_signature_changes": [
+    { "beat": 0, "numerator": 4, "denominator": 4 }
+  ],
+  "notes": [
+    {
+      "id": "n1",
+      "string": 0,
+      "fret": 3,
+      "start_beat": 0.0,
+      "duration_beats": 0.5,
+      "velocity": 90,
+      "technique": "hammer_on",
+      "slide_direction": null,
+      "slide_target_fret": null,
+      "bend_semitones": 0.0,
+      "bend_reach_beats": 0.0,
+      "dead": false
+    }
+  ]
+}
+```
+
+Conventions:
+
+- `string` 0 = high E, 5 = low E (same as `TabNote::stringIndex`).
+- `fret` is still the written position for a dead note; `dead = true` renders X.
+- `technique`: `none`, `hammer_on`, `pull_off`, `slide`, `dead`.
+- `slide_direction`: `up` / `down`; `slide_target_fret` may be null for an
+  open-ended slide.
+- Bends reuse the existing `bend_semitones` / `bend_reach_beats` semantics.
+- `revision` increments on every editor save. The client caches by song version
+  and chart revision.
+
+## Compatibility
+
+- Old clients keep downloading and parsing MIDI; they ignore the chart.
+- New clients prefer the chart and fall back to MIDI when it is absent.
+- The chart is additive; no existing field changes meaning.
+- The chart endpoint respects the same song visibility rules as the detail and
+  download endpoints (draft/test/published).
+
+## First version scope
+
+H/P, slide and dead note, plus the existing bend. Palm mute, vibrato,
+harmonics, tapping and other notation techniques are reserved for a later
+revision.

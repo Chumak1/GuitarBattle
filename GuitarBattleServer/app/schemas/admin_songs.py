@@ -1,8 +1,15 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.songs import TIME_SIGNATURE_DENOMINATORS, SongReadinessResponse
+
+#: Accepted ``songs.audio_mode`` values. ``stems`` = drums/bass/guitar/others,
+#: ``instrumental`` = one full-mix MP3. The administrator always chooses it.
+AUDIO_MODE_STEMS = "stems"
+AUDIO_MODE_INSTRUMENTAL = "instrumental"
+AUDIO_MODE_VALUES = (AUDIO_MODE_STEMS, AUDIO_MODE_INSTRUMENTAL)
 
 
 def _check_time_signature_denominator(value: int | None) -> int | None:
@@ -27,6 +34,9 @@ class AdminSongCreate(BaseModel):
     duration_seconds: int = Field(default=60, ge=1, le=86400)
     cover_key: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=10000)
+    #: Which audio set makes the song playable. ``stems`` (default) keeps the
+    #: historical four-track rule; ``instrumental`` needs one MP3.
+    audio_mode: Literal["stems", "instrumental"] = AUDIO_MODE_STEMS
     #: Daily Challenge slot: 0 = Monday ... 6 = Sunday, ``None`` = ordinary song.
     daily_weekday: int | None = Field(default=None, ge=0, le=6)
     #: Optional gameplay visuals. ``None`` stores no selection.
@@ -70,6 +80,8 @@ class AdminSongUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=10000)
     #: Explicit ``null`` clears the slot; omitting the field keeps it as is.
     daily_weekday: int | None = Field(default=None, ge=0, le=6)
+    #: Omitted keeps the stored mode; ``null`` is rejected (NOT NULL column).
+    audio_mode: Literal["stems", "instrumental"] | None = None
     #: Omitted keeps the stored selection; explicit ``null`` clears it.
     character_id: UUID | None = None
     stage_id: UUID | None = None
@@ -97,6 +109,19 @@ class AdminSongUpdate(BaseModel):
     def validate_time_signature_denominator(cls, value: int | None) -> int | None:
         return _check_time_signature_denominator(value)
 
+class AdminSongAccessUser(BaseModel):
+    """One tester of a song, as shown in the admin picker.
+
+    Only identification fields: the email is searchable through
+    ``GET /admin/users`` but never returned here.
+    """
+
+    id: UUID
+    username: str
+    display_name: str
+    avatar: str | None = None
+
+
 class AdminSongResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -114,6 +139,19 @@ class AdminSongResponse(BaseModel):
     cover_key: str | None
     version: int
     is_published: bool
+    #: ``stems`` or ``instrumental``. Echoed for the editor selector.
+    audio_mode: str = "stems"
+    #: Derived publication status: ``draft`` (unpublished), ``test``
+    #: (published with a tester list) or ``published`` (published, no testers).
+    #: Additive: an older admin page falls back to ``is_published``.
+    status: str = "draft"
+    #: ``True`` when the song is a published test song with at least one tester.
+    is_test: bool = False
+    #: Number of accounts in ``song_access``.
+    access_count: int = 0
+    #: The tester list itself; filled by the single-song responses
+    #: (list/detail/create/update/access changes), ``None`` in bulk responses.
+    access_users: list[AdminSongAccessUser] | None = None
     description: str | None
     daily_weekday: int | None = None
     #: ``NULL`` for an active song; a timestamp once the song is archived.
@@ -134,6 +172,16 @@ class AdminSongResponse(BaseModel):
     stage_id: UUID | None = None
     stage_name: str | None = None
     stage_background_url: str | None = None
+
+
+class AdminSongAccessUpdate(BaseModel):
+    """Accounts to grant access to a test song.
+
+    ``user_ids`` may repeat an id or contain one that is already listed: the
+    endpoint is idempotent. An unknown id rejects the whole batch with 404.
+    """
+
+    user_ids: list[UUID] = Field(default_factory=list, max_length=500)
 
 class AdminSongListResponse(BaseModel):
     items: list[AdminSongResponse]
@@ -167,6 +215,9 @@ class AdminSongStemsResponse(BaseModel):
 class AdminSongAssetsResponse(BaseModel):
     midi: AdminSongFileResponse | None = None
     stems: AdminSongStemsResponse = Field(default_factory=AdminSongStemsResponse)
+    #: Single full-mix MP3 used by ``audio_mode == "instrumental"``. It has its
+    #: own upload/replace/delete slot and is required only in that mode.
+    instrumental: AdminSongFileResponse | None = None
     #: Optional full-mix preview. Shown in the admin file manager with its own
     #: upload/replace/delete actions; not part of readiness or publication.
     preview: AdminSongFileResponse | None = None

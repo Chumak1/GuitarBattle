@@ -19,7 +19,7 @@ change applies to the very next request.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -43,6 +43,7 @@ from app.schemas.campaigns import (
 from app.schemas.gameplay_visuals import PublicCharacterResponse
 from app.services.characters import grant_character, is_character_owned
 from app.services.gameplay_media import character_sheet_url
+from app.services.song_access import test_song_ids
 
 #: Upper bound matching ``CampaignSongsUpdate.song_ids``; the admin UI never
 #: needs more and a smaller list stays readable in one response.
@@ -217,6 +218,7 @@ def serialize_campaign(
     admin: bool = False,
     access_count: int = 0,
     access_users: list[AdminCampaignAccessUser] | None = None,
+    hidden_song_ids: Collection[UUID] = frozenset(),
 ) -> CampaignItem:
     """Flatten a campaign; ``published_only`` hides unpublished stages.
 
@@ -241,7 +243,7 @@ def serialize_campaign(
         if song is None:
             # The FK cascades, so this only protects against a half-deleted row.
             continue
-        if published_only and not song.is_published:
+        if published_only and (not song.is_published or song.id in hidden_song_ids):
             continue
         songs.append(
             CampaignSongItem(
@@ -309,8 +311,11 @@ def public_campaigns(db: Session, user: User | None = None) -> list[CampaignItem
     from an empty payload either.
     """
     result: list[CampaignItem] = []
+    hidden = test_song_ids(db)
     for campaign in visible_campaigns(db, user):
-        item = serialize_campaign(campaign, published_only=True)
+        item = serialize_campaign(
+            campaign, published_only=True, hidden_song_ids=hidden
+        )
         if item.song_count:
             result.append(item)
     return result
@@ -521,12 +526,23 @@ def replace_campaign_songs(    db: Session,
 # ---------------------------------------------------------------------------
 # Player progress and rewards
 # ---------------------------------------------------------------------------
-def public_stage_count(campaign: Campaign) -> int:
-    """Number of stages the client can actually play (published songs only)."""
+def public_stage_count(
+    campaign: Campaign, hidden_song_ids: Collection[UUID] = frozenset()
+) -> int:
+    """Number of stages the client can actually play (public songs only).
+
+    A stage whose song is unpublished, archived or a tester-only *test* song is
+    not part of the public tower: it must not appear in a public stage list nor
+    inflate the stage count. Callers that need several campaigns should compute
+    ``test_song_ids(db)`` once and pass it in.
+    """
     return sum(
         1
         for link in campaign.songs
-        if link.song is not None and link.song.is_published
+        if link.song is not None
+        and link.song.is_published
+        and link.song.archived_at is None
+        and link.song.id not in hidden_song_ids
     )
 
 
@@ -567,7 +583,7 @@ def record_campaign_progress(
     cannot name a character, and replaying a completed tower never grants the
     same reward twice (``already_owned`` is reported instead).
     """
-    stage_count = public_stage_count(campaign)
+    stage_count = public_stage_count(campaign, test_song_ids(db))
     clamped = max(0, min(int(reported_best), stage_count))
 
     row = db.scalar(
@@ -641,7 +657,7 @@ def reset_campaign_progress(
     twice is a no-op beyond bumping ``updated_at``; no row is created for a
     player who never played the tower.
     """
-    stage_count = public_stage_count(campaign)
+    stage_count = public_stage_count(campaign, test_song_ids(db))
     row = db.scalar(
         select(UserCampaignProgress)
         .where(
@@ -683,8 +699,9 @@ def campaign_progress_items(db: Session, user) -> list[CampaignProgressItem]:
         ).all()
     }
     items: list[CampaignProgressItem] = []
+    hidden = test_song_ids(db)
     for campaign in visible_campaigns(db, user):
-        stage_count = public_stage_count(campaign)
+        stage_count = public_stage_count(campaign, hidden)
         row = rows.get(campaign.id)
         # Read the raw counter WITHOUT clamping: the stage of the current run
         # is ``raw % stage_count``, so clamping first would destroy the modulo.

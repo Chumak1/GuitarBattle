@@ -716,6 +716,13 @@ private:
         juce::File bass;
         juce::File rhythmGuitar;
         juce::File others;
+        //: Single full-mix MP3 for ``audioMode == "instrumental"``. Empty for a
+        //: stems song.
+        juce::File instrumental;
+        //: ``audio_mode`` from the server: ``stems`` (default, absent in older
+        //: payloads) or ``instrumental``. Selects the mixer layout and which
+        //: audio files loadSongAudio() reads.
+        juce::String audioMode{ "stems" };
         double bpm = 120.0;
         // Time signature published by the server. 0 means "unknown" (local
         // songs, or a server that predates the field); loadSongMidi() then
@@ -728,6 +735,13 @@ private:
     // Slug of the loaded server song; empty for the daily challenge.
     juce::String selectedSongSlug;
     bool loadSongAudio(const SongEntry& song);
+    //: Whether the mixer shows the single instrumental channel instead of the
+    //: four stems. UI thread only; the audio callback uses
+    //: ``instrumentalBackingActive`` instead.
+    bool usesInstrumentalMixer() const noexcept
+    {
+        return selectedSong.audioMode == "instrumental";
+    }
 
     //==========================================================================
     // Song-select catalogue: every published song from the server. Rows do not
@@ -750,6 +764,17 @@ private:
         // ``is_published`` from the server (additive field). Older servers do
         // not send it, so the default keeps every row a published song.
         bool published = true;
+        // ``is_test`` from the server (additive): a published song restricted
+        // to its tester list. The row draws a TEST badge.
+        bool isTest = false;
+        // ``audio_mode`` from the server (additive): "stems" or "instrumental".
+        // Absent means "stems"; it only decides which files are downloaded.
+        juce::String audioMode{ "stems" };
+        // Build readiness of the row (additive). ``playable`` is false when the
+        // server no longer has a MIDI file (e.g. it was deleted in the admin
+        // panel), so START must not offer a chart that cannot load.
+        bool playable = true;
+        juce::String missingRoles;
         // Time signature from the server; 0 keeps the 4/4 default for older
         // servers and for rows that have not been downloaded yet.
         int timeSignatureNumerator = 0;
@@ -949,6 +974,19 @@ private:
     juce::Label midiPianoVolumeLabel;
     std::atomic<bool> midiPianoEnabled{ true };
     std::atomic<float> midiPianoVolume{ 0.30f };
+
+    // Single full-mix MP3 channel (``audio_mode == "instrumental"``). It
+    // replaces the four stem channels in the mixer: only LIVE GTR, MIDI GTR,
+    // INSTRUMENTAL and METRONOME are shown in that mode. The audio callback
+    // reads the atomics only, exactly like the stem channels.
+    juce::TextButton instrumentalMixerButton{ "INSTRUMENTAL ON" };
+    juce::Slider instrumentalMixerVolumeSlider;
+    juce::Label instrumentalMixerVolumeLabel;
+    std::atomic<bool> instrumentalMixerEnabled{ true };
+    std::atomic<float> instrumentalMixerVolume{ 0.70f };
+    //: Written on the message/worker thread when a song is loaded, read by the
+    //: audio callback to pick the instrumental gain instead of the stem gains.
+    std::atomic<bool> instrumentalBackingActive{ false };
 
     juce::TextButton metronomeMixerButton{ "METRONOME OFF" };
     juce::Slider metronomeMixerVolumeSlider;

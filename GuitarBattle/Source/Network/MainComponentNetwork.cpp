@@ -585,11 +585,11 @@ void MainComponent::finishOnlineSignIn(bool createAccount,
             // Personal best scores require the freshly obtained token.
             self->refreshOnlineBestScores();
             self->refreshDailyChallenge();
-            // The catalogue was loaded anonymously at startup; an admin with the
-            // preview toggle remembered needs one authorised refresh to see the
-            // drafts in the list.
-            if (self->isAdminPreviewActive())
-                self->refreshOnlineCatalog();
+            // The catalogue was loaded anonymously at startup. One authorised
+            // refresh is needed for drafts (admin preview) and for the test
+            // songs the account is a tester of, so it always runs after a
+            // successful sign-in.
+            self->refreshOnlineCatalog();
             // Start a new activity session for this sign-in and report it.
             self->telemetryClientSessionId = juce::Uuid().toString();
             self->telemetryTickCounter = 0;
@@ -1264,6 +1264,20 @@ namespace
         juce::File bassFile;
         juce::File guitarFile;
         juce::File othersFile;
+        juce::File instrumentalFile;
+        juce::String audioMode{ "stems" };
+        //: Token rotated by a 401 retry; applied to the component on the UI
+        //: thread when the worker finishes.
+        juce::String refreshedAccessToken;
+        juce::String refreshedRefreshToken;
+    };
+
+    // Result of one catalogue fetch plus the token refreshed on 401.
+    struct OnlineCatalogFetch
+    {
+        ApiClient::Response response;
+        juce::String refreshedAccessToken;
+        juce::String refreshedRefreshToken;
     };
 
     juce::File onlineSongsCacheRoot()
@@ -1320,6 +1334,33 @@ void MainComponent::rebuildCatalogRows(const juce::var& serverItems)
             // it returns is a published song.
             row.published = static_cast<bool>(
                 item.getProperty("is_published", juce::var(true)));
+            // Additive test-song marker; an older server omits it.
+            row.isTest = static_cast<bool>(
+                item.getProperty("is_test", juce::var(false)));
+            // Additive audio mode; absence keeps the historical stems rule.
+            row.audioMode = item.getProperty("audio_mode", juce::var()).toString();
+            if (row.audioMode.isEmpty())
+                row.audioMode = "stems";
+            // Additive readiness: a song whose MIDI was deleted stays in the
+            // catalogue (published, results intact) but must not start.
+            const auto readinessValue = item.getProperty("readiness", juce::var());
+            if (readinessValue.isObject())
+            {
+                row.playable = static_cast<bool>(
+                    readinessValue.getProperty("is_playable", juce::var(true)));
+                if (const auto* missing =
+                        readinessValue.getProperty("missing_roles", juce::var()).getArray())
+                {
+                    juce::StringArray roles;
+                    for (const auto& role : *missing)
+                    {
+                        const auto name = role.toString();
+                        if (name.isNotEmpty())
+                            roles.add(name);
+                    }
+                    row.missingRoles = roles.joinIntoString(", ");
+                }
+            }
             // Visuals assigned in the admin panel: the stage backdrop and the
             // opponent character. Older servers omit them; the client then
             // keeps the neutral stage.
@@ -1417,25 +1458,65 @@ void MainComponent::refreshOnlineCatalog()
 
     onlineCatalogButton.setEnabled(false);
 
-    // An admin in preview mode asks for drafts and authenticates the request;
-    // everybody else (and an older server without the parameter) keeps the
-    // original anonymous published-only request.
+    // The catalogue is authenticated whenever the player is signed in: a
+    // listed tester only sees their test songs with the token, and the server
+    // applies the same visibility rule to details and file downloads. An
+    // anonymous player keeps the original anonymous request, so an older
+    // server and the signed-out start-up path are unaffected.
     const bool withDrafts = isAdminPreviewActive();
     const auto cataloguePath = withDrafts
         ? juce::String("/songs?limit=100&offset=0&include_drafts=1")
         : juce::String("/songs?limit=100&offset=0");
-    const auto catalogueToken = withDrafts ? onlineAccessToken : juce::String();
+    const auto catalogueToken = onlineAccessToken;
+    const auto refreshToken = onlineRefreshToken.isNotEmpty()
+        ? onlineRefreshToken
+        : SessionStore::loadRefreshToken();
 
     onlineCatalogStatusLabel.setText(withDrafts
                                          ? "Loading song catalogue (drafts included)..."
                                          : "Loading song catalogue...",
                                      juce::dontSendNotification);
 
-    // The request runs on an ApiClient worker thread; only this callback touches
-    // components. A failure keeps the last server catalogue, if one was loaded.
+    // The request runs on an ApiClient worker thread. An expired access token is
+    // refreshed once and the catalogue retried, instead of silently falling back
+    // to the anonymous catalogue (which used to drop drafts and test songs).
+    auto fetch = std::make_shared<OnlineCatalogFetch>();
     juce::Component::SafePointer<MainComponent> safeThis(this);
-    apiClient.getJson(cataloguePath, catalogueToken, 6000,
-        [safeThis](ApiClient::Response response)
+
+    apiClient.runAsync(
+        [cataloguePath, catalogueToken, refreshToken, fetch]()
+        {
+            fetch->response = ApiClient::get(cataloguePath, catalogueToken, 6000);
+
+            if (catalogueToken.isNotEmpty() && fetch->response.statusCode == 401)
+            {
+                if (refreshToken.isNotEmpty())
+                {
+                    juce::DynamicObject::Ptr body = new juce::DynamicObject();
+                    body->setProperty("refresh_token", refreshToken);
+                    const auto refresh = ApiClient::post(
+                        "/auth/refresh", juce::var(body.get()), {}, 6000);
+                    const auto token =
+                        refresh.json.getProperty("access_token", juce::var()).toString();
+                    if (token.isNotEmpty())
+                    {
+                        fetch->refreshedAccessToken = token;
+                        fetch->refreshedRefreshToken = refresh.json
+                            .getProperty("refresh_token", juce::var()).toString();
+                        fetch->response = ApiClient::get(cataloguePath, token, 6000);
+                    }
+                }
+
+                if (fetch->refreshedAccessToken.isEmpty())
+                {
+                    // The session is really gone: keep the app usable with the
+                    // public catalogue. The next authenticated action asks for a
+                    // new sign-in.
+                    fetch->response = ApiClient::get(cataloguePath, {}, 6000);
+                }
+            }
+        },
+        [safeThis, fetch]()
         {
             auto* self = safeThis.getComponent();
             if (self == nullptr)
@@ -1444,6 +1525,13 @@ void MainComponent::refreshOnlineCatalog()
             self->onlineCatalogInFlight = false;
             self->onlineCatalogButton.setEnabled(true);
 
+            if (fetch->refreshedAccessToken.isNotEmpty())
+            {
+                self->onlineAccessToken = fetch->refreshedAccessToken;
+                self->storeRefreshToken(fetch->refreshedRefreshToken);
+            }
+
+            const auto& response = fetch->response;
             if (!response.transportOk || !response.json.isObject())
             {
                 self->onlineCatalogStatusLabel.setText(
@@ -1458,13 +1546,20 @@ void MainComponent::refreshOnlineCatalog()
 
             self->rebuildCatalogRows(itemsValue);
 
-            // Count the drafts so the admin knows the toggle did something.
+            // Count the drafts and test songs so the admin/tester knows the
+            // visibility flags did something.
             int draftCount = 0;
+            int testCount = 0;
             if (items != nullptr)
                 for (const auto& item : *items)
+                {
                     if (! static_cast<bool>(
                             item.getProperty("is_published", juce::var(true))))
                         ++draftCount;
+                    else if (static_cast<bool>(
+                                 item.getProperty("is_test", juce::var(false))))
+                        ++testCount;
+                }
 
             if (onlineCount <= 0)
             {
@@ -1481,6 +1576,9 @@ void MainComponent::refreshOnlineCatalog()
                 if (draftCount > 0)
                     status << " (" << draftCount << " draft"
                            << (draftCount == 1 ? "" : "s") << ")";
+                if (testCount > 0)
+                    status << " (" << testCount << " test"
+                           << (testCount == 1 ? "" : "s") << ")";
                 status << ". Select a track and press START SONG.";
                 self->onlineCatalogStatusLabel.setText(status,
                                                        juce::dontSendNotification);
@@ -2092,22 +2190,58 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         overlayComponent.repaint();
     }
 
-    // A draft is only reachable with the admin token: the detail lookup and
-    // every file download carry it in preview mode. For a published song (or a
-    // non-admin) the token stays empty and the requests are anonymous exactly
-    // as before.
-    const auto songToken = isAdminPreviewActive() ? onlineAccessToken : juce::String();
+    // A draft is only reachable with the admin token; a test song only with the
+    // token of a listed tester. The token is therefore sent whenever the player
+    // is signed in (empty = anonymous, exactly as before), and an expired token
+    // is refreshed once inside the worker before the detail lookup is retried.
+    const auto songToken = onlineAccessToken;
+    const auto songRefreshToken = onlineRefreshToken.isNotEmpty()
+        ? onlineRefreshToken
+        : SessionStore::loadRefreshToken();
 
     // Detail lookup and file downloads run on the ApiClient worker threads.
     // Only the message-thread callback below touches components, the song library
     // or the gameplay state.
     auto progressState = songDownloadProgressState;
-    auto backgroundWork = [download, slug, serverId, songToken, progressState]()
+    auto backgroundWork = [download, slug, serverId, songToken, songRefreshToken,
+                           progressState]()
     {
         if (slug.isEmpty())
             return;
 
-        const auto detailResponse = ApiClient::get("/songs/" + slug, songToken, 5000);
+        auto token = songToken;
+        auto detailResponse = ApiClient::get("/songs/" + slug, token, 5000);
+
+        if (token.isNotEmpty() && detailResponse.statusCode == 401)
+        {
+            if (songRefreshToken.isNotEmpty())
+            {
+                juce::DynamicObject::Ptr body = new juce::DynamicObject();
+                body->setProperty("refresh_token", songRefreshToken);
+                const auto refresh = ApiClient::post(
+                    "/auth/refresh", juce::var(body.get()), {}, 6000);
+                const auto refreshed =
+                    refresh.json.getProperty("access_token", juce::var()).toString();
+                if (refreshed.isNotEmpty())
+                {
+                    token = refreshed;
+                    download->refreshedAccessToken = refreshed;
+                    download->refreshedRefreshToken = refresh.json
+                        .getProperty("refresh_token", juce::var()).toString();
+                    detailResponse = ApiClient::get("/songs/" + slug, token, 5000);
+                }
+            }
+
+            // Still unauthenticated: fall back to the anonymous lookup so a
+            // public song keeps playing offline/after the session expired. A
+            // test song then answers 404, which is the correct refusal.
+            if (download->refreshedAccessToken.isEmpty())
+            {
+                token.clear();
+                detailResponse = ApiClient::get("/songs/" + slug, {}, 5000);
+            }
+        }
+
         if (!detailResponse.transportOk)
             return;
 
@@ -2187,6 +2321,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 asset.targetFile = songFolder.getChildFile("guitar.mp3");
             else if (role == "others")
                 asset.targetFile = songFolder.getChildFile("others.mp3");
+            else if (role == "instrumental")
+                asset.targetFile = songFolder.getChildFile("instrumental.mp3");
             else
                 continue;
 
@@ -2258,7 +2394,7 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 const auto writtenBytes = ApiClient::downloadToFile(
                     asset.downloadUrl,
                     asset.targetFile,
-                    songToken,
+                    token,
                     5000,
                     [progressState, completedBytes, fileSize, totalExpectedBytes](
                         juce::int64 bytesWritten)
@@ -2308,7 +2444,7 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 DBG("ONLINE CATALOG: could not write " + versionFile.getFullPathName());
         }
 
-        juce::File drumsFile, bassFile, guitarFile, othersFile;
+        juce::File drumsFile, bassFile, guitarFile, othersFile, instrumentalFile;
         for (const auto& asset : assets)
         {
             if (!asset.targetFile.existsAsFile())
@@ -2318,6 +2454,7 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
             else if (asset.role == "bass")     bassFile = asset.targetFile;
             else if (asset.role == "guitar")   guitarFile = asset.targetFile;
             else if (asset.role == "others")   othersFile = asset.targetFile;
+            else if (asset.role == "instrumental") instrumentalFile = asset.targetFile;
         }
 
         const auto title = detail.getProperty("title", juce::var()).toString();
@@ -2327,6 +2464,11 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         download->title = title;
         download->slug = slug;
         download->artist = detail.getProperty("artist", juce::var()).toString();
+        // Additive: an older server omits ``audio_mode`` → stems, the historical
+        // four-track behaviour.
+        download->audioMode = detail.getProperty("audio_mode", juce::var()).toString();
+        if (download->audioMode.isEmpty())
+            download->audioMode = "stems";
         download->songId = detail.getProperty("id", juce::var()).toString();
         if (download->songId.isEmpty())
             download->songId = serverId;
@@ -2343,6 +2485,7 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         download->bassFile = bassFile;
         download->guitarFile = guitarFile;
         download->othersFile = othersFile;
+        download->instrumentalFile = instrumentalFile;
         download->ok = true;
         DBG("ONLINE CATALOG: loaded " + title + " (version " + juce::String(serverVersion) + ")");
     };
@@ -2360,6 +2503,13 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         self->songDownloadProgressState.reset();
 
         self->songPridumayButton.setEnabled(true);
+
+        // Apply a token refreshed by the worker (expired access token path).
+        if (download->refreshedAccessToken.isNotEmpty())
+        {
+            self->onlineAccessToken = download->refreshedAccessToken;
+            self->storeRefreshToken(download->refreshedRefreshToken);
+        }
 
         bool loaded = false;
 
@@ -2380,6 +2530,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 entry.bass = download->bassFile;
                 entry.rhythmGuitar = download->guitarFile;
                 entry.others = download->othersFile;
+                entry.instrumental = download->instrumentalFile;
+                entry.audioMode = download->audioMode;
                 entry.bpm = download->bpm;
                 entry.timeSignatureNumerator = download->timeSignatureNumerator;
                 entry.timeSignatureDenominator = download->timeSignatureDenominator;
@@ -2395,6 +2547,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 found->bass = download->bassFile;
                 found->rhythmGuitar = download->guitarFile;
                 found->others = download->othersFile;
+                found->instrumental = download->instrumentalFile;
+                found->audioMode = download->audioMode;
                 found->bpm = download->bpm;
                 found->timeSignatureNumerator = download->timeSignatureNumerator;
                 found->timeSignatureDenominator = download->timeSignatureDenominator;
@@ -2412,6 +2566,7 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 row.timeSignatureNumerator = download->timeSignatureNumerator;
                 row.timeSignatureDenominator = download->timeSignatureDenominator;
                 row.version = download->version;
+                row.audioMode = download->audioMode;
                 row.downloaded = true;
             }
 

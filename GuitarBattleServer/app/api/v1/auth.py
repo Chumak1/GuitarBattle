@@ -244,6 +244,33 @@ def get_optional_current_user(
     return _user_from_access_token(credentials.credentials, db)
 
 
+def get_song_read_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """Optional auth for song reads with a deterministic staleness signal.
+
+    No header -> anonymous. A header that is present but does not resolve to an
+    active account -> **401**, unlike :func:`get_optional_current_user`.
+
+    Song visibility now depends on the caller (test songs and admin drafts), so
+    "silently anonymous" would make a tester lose access to their song, or an
+    administrator lose their drafts, without any error to react to. The desktop
+    client refreshes its access token once on 401 and retries the request; an
+    older client never sends the header and is unaffected.
+    """
+    if credentials is None:
+        return None
+    user = _user_from_access_token(credentials.credentials, db)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
 def _find_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(
         select(User).where(func.lower(User.email) == email.lower()).limit(1)

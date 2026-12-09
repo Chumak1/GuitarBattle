@@ -30,8 +30,10 @@ are history/anti-farm data and are never reset.
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -51,6 +53,7 @@ from app.services import progression, reward_config
 from app.services.campaigns import displayed_stage, public_stage_count
 from app.services.characters import grant_character
 from app.services.gameplay_media import character_sheet_url
+from app.services.song_access import test_song_ids
 
 #: Rejected stage result (mapped to a 409 by the endpoint).
 STAGE_NOT_CURRENT = "stage_not_current"
@@ -66,17 +69,25 @@ class StageResultError(Exception):
         self.code = code
 
 
-def published_stages(campaign: Campaign) -> list[tuple[int, Song]]:
+def published_stages(
+    campaign: Campaign, hidden_song_ids: Collection[UUID] = frozenset()
+) -> list[tuple[int, Song]]:
     """Playable stages as ``(index, song)`` in the public order.
 
-    The index is the 0-based position among *published* stages — exactly what
-    the client plays and what ``campaignStage`` counts. That is why a tower
-    losing a published stage can never shift the accepted position while a
-    run is in progress beyond a 409.
+    The index is the 0-based position among *public* stages — exactly what the
+    client plays and what ``campaignStage`` counts. A test song (a published
+    song restricted to its tester list) is not a public stage, so it is skipped
+    just like an unpublished one and can never shift the accepted position while
+    a run is in progress beyond a 409.
     """
     stages: list[tuple[int, Song]] = []
     for link in sorted(campaign.songs, key=lambda item: item.position):
-        if link.song is not None and link.song.is_published:
+        if (
+            link.song is not None
+            and link.song.is_published
+            and link.song.archived_at is None
+            and link.song.id not in hidden_song_ids
+        ):
             stages.append((len(stages), link.song))
     return stages
 
@@ -179,8 +190,9 @@ def submit_stage_result(
     payload: CampaignStageResultSubmit,
 ) -> CampaignStageResultResponse:
     """Validate, store and reward one Battle stage; caller gets the answer."""
-    stages = published_stages(campaign)
-    stage_count = public_stage_count(campaign)
+    hidden = test_song_ids(db)
+    stages = published_stages(campaign, hidden)
+    stage_count = public_stage_count(campaign, hidden)
 
     if stage_count <= 0 or len(stages) != stage_count:
         raise StageResultError(409, NO_STAGES)

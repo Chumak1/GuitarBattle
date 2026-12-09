@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, func, true
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, SmallInteger, String, Text, UniqueConstraint, func, true
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
@@ -20,6 +20,10 @@ class Song(Base):
         CheckConstraint(
             "time_signature_denominator IN (1, 2, 4, 8, 16, 32)",
             name="ck_songs_time_signature_denominator",
+        ),
+        CheckConstraint(
+            "audio_mode IN ('stems', 'instrumental')",
+            name="ck_songs_audio_mode",
         ),
     )
 
@@ -43,6 +47,12 @@ class Song(Base):
     duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    #: Which audio assets make the song playable: ``stems`` (drums, bass, guitar,
+    #: others - the historical rule) or ``instrumental`` (one full-mix MP3). The
+    #: administrator chooses it explicitly; readiness follows the mode.
+    audio_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="stems", server_default="stems"
+    )
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Daily-challenge slot of this song: ``0`` = Monday ... ``6`` = Sunday (UTC).
@@ -107,3 +117,43 @@ class SongFile(Base):
         Boolean, nullable=False, default=True, server_default=true()
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class SongAccess(Base):
+    """One account allowed to see and play a *test* song (migration 0040).
+
+    Mirrors ``campaign_access``: the list only matters for a published song
+    with at least one row. Then exactly the listed accounts (and any
+    administrator) see it in the catalogue, can fetch its detail and files and
+    play it; everybody else gets a **404**, not a 403. An empty list means the
+    song is public, so unpublishing is the only way to keep it private.
+
+    The rows are written and removed by the administrator API only. Both
+    foreign keys cascade, so deleting the song or the account removes the
+    grant, and ``UNIQUE(song_id, user_id)`` makes the access endpoint
+    idempotent.
+    """
+
+    __tablename__ = "song_access"
+    __table_args__ = (
+        UniqueConstraint("song_id", "user_id", name="uq_song_access_song_user"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    song_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("songs.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

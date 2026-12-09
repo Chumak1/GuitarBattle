@@ -37,6 +37,7 @@ from app.models.song import Song
 from app.models.user import User
 from app.services import reward_config
 from app.services.achievement_catalog import catalog_rows
+from app.services.song_access import public_song_clause
 
 # ---------------------------------------------------------------------------
 # Tuning constants
@@ -357,13 +358,16 @@ def daily_song_for_weekday(db: Session, weekday: int) -> Song | None:
 
     The slot itself may point at a draft (an administrator prepares the week in
     advance), but players must not receive a song whose assets cannot be
-    downloaded yet. An unpublished or archived slot therefore behaves like a
-    free slot.
+    downloaded yet. An unpublished, archived or *test* slot therefore behaves
+    like a free slot: a daily challenge is public by definition, so a song with
+    testers must never appear here.
     """
     from app.services.daily_slots import scheduled_song
 
     song = scheduled_song(db, weekday)
-    if song is None or not song.is_published or song.archived_at is not None:
+    if song is None or song.archived_at is not None:
+        return None
+    if db.scalar(select(Song.id).where(Song.id == song.id, public_song_clause())) is None:
         return None
     return song
 
@@ -637,12 +641,15 @@ def genre_mastery_rows(
 def build_snapshot(db: Session, user_id: Any) -> ProgressionSnapshot:
     personal_bests = load_personal_bests(db, user_id)
     total_songs = int(
-        db.scalar(select(func.count(Song.id)).where(Song.is_published.is_(True))) or 0
+        db.scalar(
+            select(func.count(Song.id)).where(public_song_clause())
+        )
+        or 0
     )
     total_genres = int(
         db.scalar(
             select(func.count(func.distinct(Song.genre))).where(
-                Song.is_published.is_(True)
+                public_song_clause()
             )
         )
         or 0
@@ -716,12 +723,15 @@ def player_stats(db: Session, user_id: Any) -> dict[str, Any]:
     ).all()
 
     total_published = int(
-        db.scalar(select(func.count(Song.id)).where(Song.is_published.is_(True))) or 0
+        db.scalar(
+            select(func.count(Song.id)).where(public_song_clause())
+        )
+        or 0
     )
     total_genres = int(
         db.scalar(
             select(func.count(func.distinct(Song.genre))).where(
-                Song.is_published.is_(True)
+                public_song_clause()
             )
         )
         or 0

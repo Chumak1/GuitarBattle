@@ -796,7 +796,18 @@ void MainComponent::startSelectedSong()
     const auto& song = catalogSongs[static_cast<size_t>(selectedCatalogIndex)];
 
     // Every catalogue song is playable regardless of the player level, so a
-    // chart is never refused here.
+    // chart is never refused here. A song whose MIDI was removed on the server
+    // is the exception: it stays published (results intact) but cannot start.
+    if (! song.playable)
+    {
+        onlineCatalogStatusLabel.setText(
+            "This song cannot start: missing "
+                + (song.missingRoles.isNotEmpty() ? song.missingRoles
+                                                  : juce::String("MIDI")) + ".",
+            juce::dontSendNotification);
+        updateStartButtonState();
+        return;
+    }
 
     // The published difficulty drives the per-note points multiplier.
     songLevel.store(juce::jlimit(1, 10, song.difficulty), std::memory_order_relaxed);
@@ -844,17 +855,34 @@ bool MainComponent::loadSongAudio(const SongEntry& song)
         track.loaded.store(false, std::memory_order_release);
         track.sourceSampleRate = 44100.0;
     }
-    // Mixer audio index order: 0 drums, 1 bass, 2 rhythm guitar, 3 others.
+    // Mixer audio index order: 0 drums / instrumental, 1 bass, 2 rhythm guitar,
+    // 3 others. In instrumental mode the single full-mix MP3 replaces the four
+    // stems: it is loaded into track 0 and tracks 1-3 stay empty, so switching
+    // the mode can never leave a stale stem from the previous download audible.
+    const bool instrumental = song.audioMode == "instrumental";
     appendAudioDebugLog("loadSongAudio " + song.title
+                        + " mode=" + (instrumental ? juce::String("instrumental")
+                                                   : juce::String("stems"))
                         + " drums=" + song.drums.getFullPathName()
                         + " bass=" + song.bass.getFullPathName()
                         + " guitar=" + song.rhythmGuitar.getFullPathName()
-                        + " others=" + song.others.getFullPathName());
+                        + " others=" + song.others.getFullPathName()
+                        + " instrumental=" + song.instrumental.getFullPathName());
 
-    if (song.drums.existsAsFile()) loadExternalAudioTrack(0, song.drums);
-    if (song.bass.existsAsFile()) loadExternalAudioTrack(1, song.bass);
-    if (song.rhythmGuitar.existsAsFile()) loadExternalAudioTrack(2, song.rhythmGuitar);
-    if (song.others.existsAsFile()) loadExternalAudioTrack(3, song.others);
+    if (instrumental)
+    {
+        if (song.instrumental.existsAsFile()) loadExternalAudioTrack(0, song.instrumental);
+    }
+    else
+    {
+        if (song.drums.existsAsFile()) loadExternalAudioTrack(0, song.drums);
+        if (song.bass.existsAsFile()) loadExternalAudioTrack(1, song.bass);
+        if (song.rhythmGuitar.existsAsFile()) loadExternalAudioTrack(2, song.rhythmGuitar);
+        if (song.others.existsAsFile()) loadExternalAudioTrack(3, song.others);
+    }
+    // Read by the audio callback to pick the instrumental gain. Set before the
+    // stretch buffers are published, so no half-switched state is audible.
+    instrumentalBackingActive.store(instrumental, std::memory_order_release);
     prepareExternalAudioForSpeed(speedPercent);
 
     int loadedTracks = 0;

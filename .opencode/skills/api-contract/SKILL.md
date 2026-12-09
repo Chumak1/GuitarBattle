@@ -27,11 +27,11 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | GET | `/auth/me` | Bearer | профиль, аддитивно `privacy_consent_at` (`str \| null`), `is_admin` (`bool`, по умолчанию `false`), `avatar_image_url` (`str \| null`, `/media/avatars/...`) и выбор персонажа: `character_id` (`int \| null`), `character_name` (`str \| null`), `character_sheet_url` (`str \| null`) |
 | PATCH | `/auth/me` | `display_name?`, `username?`, `character_id?` (хотя бы одно поле в теле; `username` — 3–32 символа `[A-Za-z0-9_.-]`, приводится к нижнему регистру, 409 если занят; `character_id: null` снимает выбор, неизвестный id — 422 `Unknown character_id`, не принадлежащий игроку — 422 `Character is locked`) | профиль |
 | POST | `/auth/change-password` | Bearer, `current_password`, `new_password` | 204, без тела; старые токены инвалидируются |
-| GET | `/songs` | `search?`, `genre?`, `difficulty?`, `include_drafts?`, `limit`, `offset` | список опубликованных **без** песен со слотом Daily Challenge; у каждого элемента `readiness`, `preview_url` (`str \| null`, абсолютный URL) и `is_published` (`bool`), а также аддитивные `time_signature_numerator` / `time_signature_denominator` (`int`, по умолчанию `4`/`4`); `include_drafts=1` c admin-JWT добавляет черновики |
-| GET | `/songs/{slug}` | Bearer admin (опционально) | детали + `version` + `files` + `assets` + `readiness` + `preview_url` + `is_published` + `time_signature_numerator` / `time_signature_denominator` (размер такта, аддитивно); песня дня тоже резолвится (клиент качает ассеты без токена); черновик — только админу, архив — никому |
-| GET | `/songs/{slug}/files/{file_id}/download` | Bearer admin (опционально) | MIDI/MP3; разрешены роли `midi`, `drums`, `bass`, `guitar`, `others`, `preview`; файлы черновика — только админу |
+| GET | `/songs` | `search?`, `genre?`, `difficulty?`, `include_drafts?`, `limit`, `offset`; Bearer **опционально** | список опубликованных **без** песен со слотом Daily Challenge; у каждого элемента `readiness`, `preview_url` (`str \| null`, абсолютный URL), `is_published` (`bool`), аддитивные `is_test` (`bool` — опубликованная песня со списком тестировщиков) и `audio_mode` (`stems`/`instrumental`), а также `time_signature_numerator` / `time_signature_denominator`. Видимость: аноним — опубликованные без тестировщиков; с токеном — плюс свои test-песни (`song_access`); `include_drafts=1` **и** admin-JWT добавляет черновики. Токен без `include_drafts` у админа публичный каталог не расширяет. Некорректный/истёкший `Authorization` → **401** (клиент делает `/auth/refresh` и повторяет) |
+| GET | `/songs/{slug}` | Bearer **опционально** | детали + `version` + `files` + `assets` (`midi`, `stems{...}`, `instrumental`) + `readiness` + `preview_url` + `is_published` + `is_test` + `audio_mode` + размер такта; песня дня тоже резолвится (клиент качает ассеты без токена); черновик — только админу, test-песня — админу и её тестировщикам, архив — никому; остальным **404** (не 403). Битый токен → 401 |
+| GET | `/songs/{slug}/files/{file_id}/download` | Bearer **опционально** | MIDI/MP3; роли `midi`, `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview`; файлы черновика — только админу, файлы test-песни — админу и тестировщикам; остальным 404. Битый токен → 401 |
 | GET | `/characters` | Bearer **опционально** | **голый JSON-массив** `[{id: int, name: str, sheet_url: str, unlocked: bool, unlock_campaign_id: UUID\|null, unlock_campaign_name: str\|null, unlock_condition: str\|null}]`, отсортирован по `name`; пустой список допустим. `id` — целочисленный `ui_characters.public_id`, `sheet_url` — origin-relative `/media/characters/<uuid>.png`. Без токена `unlocked=true` только у стартовых персонажей (`is_starter`); с токеном — у стартовых и выданных (`user_characters`). `unlock_condition` — текст админа или `Complete <campaign name>`; `null`, если башня не выдаёт персонажа. Поля аддитивные: старый сервер их не присылает, клиент считает всех разблокированными |
-| GET | `/admin/songs` | Bearer admin, `search?`, `published?`, `limit`, `offset` | черновики и опубликованные; у каждой песни `daily_weekday` |
+| GET | `/admin/songs` | Bearer admin, `search?`, `published?`, `archived?`, `limit`, `offset` | черновики и опубликованные; у каждой песни `daily_weekday`, `audio_mode`, аддитивные `status` (`draft`/`test`/`published`), `is_test`, `access_count` (`access_users` в списке `null`) |
 | GET | `/admin/ui-levels` | Bearer admin | `{items: [{id: UUID, name, sheet_url, content_type, size_bytes, original_name, created_at, updated_at}]}` |
 | POST | `/admin/ui-levels` | Bearer admin, multipart `name`, `file` (PNG 4x2) | 201; 409 дубликат имени; 415 не PNG; 422 неверная сетка |
 | POST | `/admin/ui-levels/{id}/replace` | Bearer admin, multipart `file?`, `name?` | замена спрайт-листа и/или переименование |
@@ -40,23 +40,26 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | POST | `/admin/stage-levels` | Bearer admin, multipart `name`, `file` (PNG/JPEG) | 201; сцена самостоятельная, `character_name` не принимается и не требуется; 415 не PNG/JPEG |
 | POST | `/admin/stage-levels/{id}/replace` | Bearer admin, multipart `file?`, `name?` | замена фона и/или переименование |
 | DELETE | `/admin/stage-levels/{id}` | Bearer admin | 204; у песен `stage_id` становится `NULL` |
-| POST | `/admin/songs` | Bearer admin, `slug`, `title`, `bpm`, остальные поля опциональны, `daily_weekday?` (0–6 или `null`), `time_signature_numerator?` (1–32), `time_signature_denominator?` (1/2/4/8/16/32) | черновик |
-| GET | `/admin/songs/{id}` | Bearer admin | детали + `assets` + `files[]` (все версии с `is_active`) + `readiness` + `daily_weekday` + `time_signature_numerator` / `time_signature_denominator` |
-| PATCH | `/admin/songs/{id}` | Bearer admin, поля песни; `daily_weekday: null` снимает слот; `time_signature_numerator`/`time_signature_denominator` — NOT NULL, `null` → 422 | обновлённая песня |
+| POST | `/admin/songs` | Bearer admin, `slug`, `title`, `bpm`, остальные поля опциональны, `daily_weekday?` (0–6 или `null`), `time_signature_numerator?` (1–32), `time_signature_denominator?` (1/2/4/8/16/32), `audio_mode?` (`stems` по умолчанию / `instrumental`) | черновик |
+| GET | `/admin/songs/{id}` | Bearer admin | детали + `assets` (включая `instrumental`) + `files[]` (все версии с `is_active`) + `readiness` + `daily_weekday` + `audio_mode` + размер такта + `status`/`is_test`/`access_count`/`access_users[]` |
+| PATCH | `/admin/songs/{id}` | Bearer admin, поля песни; `daily_weekday: null` снимает слот; `audio_mode` — `stems`/`instrumental`, `null` → 422; `time_signature_*` — NOT NULL, `null` → 422 | обновлённая песня; смена `audio_mode` увеличивает `Song.version` |
 | GET | `/admin/daily` | Bearer admin | 7 слотов `{weekday, weekday_name, song \| null, updated_at}` |
 | PUT | `/admin/daily/{weekday}` | Bearer admin, `{song_id: UUID \| null}`, weekday 0–6 | слот; назначение переносит песню, `422` вне 0–6, `404` неизвестная песня |
 | POST | `/admin/songs/{id}/publish` | Bearer admin | публикация |
 | POST | `/admin/songs/{id}/unpublish` | Bearer admin | снятие с публикации |
 | DELETE | `/admin/songs/{id}` | Bearer admin | 204 |
 | POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file`; MIDI `.mid`/`.midi` **или** Guitar Pro `.gp3`/`.gp4`/`.gp5`/`.gp`/`.gp7` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив; Guitar Pro конвертируется в Standard MIDI до сохранения, `.gpx` → 415, битый/пустой GP → 422 |
-| POST | `/admin/songs/{id}/files/audio/{role}` | Bearer admin, multipart `file`; `role`: `drums`, `bass`, `guitar`, `others`, `preview` | новый `SongFile`, активный; прежние версии роли — архив. `preview` — полный микс, не влияет на `readiness`/публикацию и не меняет `Song.version` |
+| POST | `/admin/songs/{id}/files/audio/{role}` | Bearer admin, multipart `file`; `role`: `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview` | новый `SongFile`, активный; прежние версии роли — архив. `instrumental` — один MP3 «всё вместе» для `audio_mode=instrumental`; `preview` — полный микс, не влияет на `readiness`/публикацию и не меняет `Song.version` |
 | DELETE | `/admin/songs/{id}/files/preview` | Bearer admin | 204, идемпотентно; удаляет все версии preview (файлы и строки), `Song.version` не меняется |
+| DELETE | `/admin/songs/{id}/files/{role}` | Bearer admin; `role`: `midi`, `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview` | 204, **идемпотентно**; удаляет **все** версии роли, строки `song_files` и файлы после коммита; для `midi` также `song_midi_analyses`/`song_midi_notes`/`song_midi_tempo_changes`. `Song.version` +1 для gameplay-ролей (не для preview). Неизвестная песня → 404, неизвестная роль → 422. `is_published` не меняется: песня без MIDI остаётся опубликованной, `is_playable=false` |
 | GET | `/admin/songs/{id}/files` | Bearer admin | все версии файлов; у каждой `is_active` |
 | GET | `/admin/songs/{id}/files/{file_id}/download` | Bearer admin | файл (активный или архивный) |
 | POST | `/admin/songs/{id}/files/{file_id}/activate` | Bearer admin | 200, файл становится активным для своего `(song, role)`, остальные версии роли — архив; 404 если файл не найден/не относится к песне; `version` песни +1 |
 | POST | `/admin/songs/{id}/files/{file_id}/analyze` | Bearer admin | сохранённый анализ MIDI (404 `MIDI has not been analyzed yet`, если анализ ещё не запускали) |
-| POST | `/games/sessions` | `song_id` (UUID), `speed_percent`, `daily?` (bool, по умолчанию `false`), `practice?` (bool, по умолчанию `false`) | сессия; `mode` = `normal`/`daily`/`preview` (черновик, только админ)/`practice` (Practice-раздел); `daily: true` + `practice: true` → 422 |
-| POST | `/games/sessions/{id}/finish` | `score_points`, `accuracy_percent`, `max_combo`, `perfect_count`, `good_count`, `miss_count`, опционально `completion_percent`, `avg_timing_error_ms`, `notes_total`, `notes_played` | score + блок прогрессии (см. ниже); у `preview` и `practice` прогрессия нулевая |
+| POST | `/admin/songs/{id}/access` | Bearer admin, `{"user_ids": [UUID, ...]}` (≤500) | `AdminSongResponse` с `access_users`/`access_count`/`status`; идемпотентно (повторы и уже добавленные пропускаются, пустой список — no-op); неизвестный `user_id` отклоняет **всю** пачку → 404 `Unknown user ids: ...`, ничего не пишется |
+| DELETE | `/admin/songs/{id}/access/{user_id}` | Bearer admin | `AdminSongResponse`; 404 `User is not in the song access list`, если игрока нет в списке; удаление последнего тестировщика возвращает `status=published` |
+| POST | `/games/sessions` | `song_id` (UUID), `speed_percent`, `daily?` (bool, по умолчанию `false`), `practice?` (bool, по умолчанию `false`) | сессия; `mode` = `normal`/`daily`/`preview` (черновик, только админ)/`practice` (Practice-раздел); test-песня даёт `normal`, но её попытка не ранжируется на `finish`; `daily: true` + `practice: true` → 422; `daily: true` для черновика/test-песни → 404 |
+| POST | `/games/sessions/{id}/finish` | `score_points`, `accuracy_percent`, `max_combo`, `perfect_count`, `good_count`, `miss_count`, опционально `completion_percent`, `avg_timing_error_ms`, `notes_total`, `notes_played` | score + блок прогрессии (см. ниже); у `preview`, `practice` и **test-песни** прогрессия нулевая (нет XP/ачивок/PB/рейтинга) |
 | GET | `/games/history` | Bearer, `limit`, `offset` | история; `practice`-сессии не попадают |
 | GET | `/games/best-scores` | Bearer | лучший счёт по каждой опубликованной песне вне Daily Challenge + сумма рейтинга (только `mode == "normal"`) |
 | GET | `/leaderboard` | `song_slug?`, `limit`, `offset` | результаты |
@@ -713,8 +716,10 @@ CHECK + индекс) и таблица `daily_slots` (`weekday` PK 0..6, `song_
   `true`; сервер всё равно перепроверяет флаг в БД на каждом эндпоинте.
 - `GET /songs?include_drafts=1` — учитывается только вместе с валидным
   admin-JWT. Тогда снимается **только** фильтр `is_published`; `archived_at IS
-  NULL` и `daily_weekday IS NULL` остаются. Без токена, с токеном не-админа или
-  с битым токеном ответ прежний (публичный каталог, не 401).
+  NULL` и `daily_weekday IS NULL` остаются. Без токена и с токеном не-админа
+  ответ прежний (публичный каталог). Битый/истёкший токен теперь **401** (а не
+  молчаливый аноним): иначе админ терял бы черновики, а тестировщик — свои
+  test-песни без сигнала. Клиент делает `/auth/refresh` и повторяет запрос.
 - `SongSummaryResponse.is_published` (`bool`, default `true`) — у каждого
   элемента `/songs` и в деталях. Клиент рисует бейдж `DRAFT`.
 - `GET /songs/{slug}` и `GET /songs/{slug}/files/{file_id}/download` —
@@ -735,6 +740,73 @@ CHECK + индекс) и таблица `daily_slots` (`weekday` PK 0..6, `song_
   (требует `Song.is_published`), из `/profile/personal-bests` (нет строки
   `song_best_scores`) и из статистики `player_stats` (`mode != "preview"`).
 - Тесты: `tests/test_admin_preview.py`.
+
+## Тестовые песни: `song_access` (миграция `0040_song_access`)
+
+Полная калька `campaign_access`; статус выводится из `is_published` +
+непустого списка:
+
+- `draft` — `is_published=false`; виден только админу;
+- `test` — опубликована и в `song_access` есть хотя бы одна строка; видят
+  только перечисленные игроки и админ;
+- `published` — опубликована, список пуст; видят все, включая анонимов.
+
+Правила и точки применения:
+
+- `GET /songs`, `GET /songs/{slug}`, `GET /songs/{slug}/files/{id}/download`
+  используют одно правило: админ — всё; аноним — `published` без тестировщиков;
+  вошедший — те же плюс строка `song_access` для него. Скрытая песня отвечает
+  **404**, не 403.
+- Каталог (`GET /songs`) отдельно: `include_drafts=1` расширяет выдачу только
+  админу; один лишь токен админа без флага публичный каталог не меняет
+  (клиент теперь всегда шлёт токен).
+- `song_access` пишут только `POST /admin/songs/{id}/access` и
+  `DELETE /admin/songs/{id}/access/{user_id}`; `UNIQUE(song_id,user_id)`,
+  оба FK — `CASCADE`.
+- Публичные агрегаты используют `public_song_clause()` (published + нет
+  тестировщиков): `/leaderboard` по песне, legacy `rating_points` и события
+  Guitar Skills (с test-песни событие не пишется вовсе), счётчики каталога в
+  прогрессии, публичные этапы башен (`serialize_campaign`/`public_stage_count`),
+  статистика админки, расписание песни дня. Выбор песни в дуэли/лобби для
+  не-тестировщика — `422 song_not_published`.
+- Попытка на test-песне сохраняется в `scores` (история), но обрабатывается как
+  `preview`/`practice`: `xp_earned=0`, без ачивок, PB, daily-результата и
+  рейтинга. XP важен: компонент `P` Guitar Skills считается из XP, поэтому
+  начисление XP «утекло» бы в публичный рейтинг.
+- Админ-панель: бейдж `Черновик`/`Тестовая`/`Опубликована`, счётчик доступа и
+  поиск игрока (`GET /admin/users?search=`) в редакторе песни; изменения списка
+  сохраняются сразу, как у башен.
+- Тесты: `tests/test_song_access.py`.
+
+## Режим аудио и удаление ассетов (миграция `0041_song_audio_mode`)
+
+- `songs.audio_mode` — `stems` (по умолчанию, все существующие песни) или
+  `instrumental`. Выбирает админ в редакторе; сервер ничего не выводит из
+  загруженных файлов. Поле аддитивное: отсутствие = `stems`.
+- Готовность (`readiness.audio_mode` повторяет режим):
+  - `stems`: `publish_ready`/`is_complete` = MIDI + `drums` + `bass` + `guitar`
+    + `others`;
+  - `instrumental`: MIDI + один `instrumental` MP3 (полный микс «всё вместе»).
+  - `is_playable` по-прежнему требует только MIDI. `missing_roles` перечисляет
+    ровно файлы выбранного режима, чтобы админка назвала недостающее.
+- `instrumental` добавлен в `POST /admin/songs/{id}/files/audio/{role}`,
+  `PUBLIC_DOWNLOAD_ROLES`, публичный `assets.instrumental`, `files[]` и слоты
+  админки. MP3-only, те же лимиты, что у стемов; смена `audio_mode` увеличивает
+  `Song.version`.
+- `DELETE /admin/songs/{id}/files/{role}` удаляет **все** версии роли (midi,
+  drums, bass, guitar, others, instrumental, preview): строки + объекты после
+  коммита, `Song.version` +1 для gameplay-ролей. Для MIDI дополнительно
+  удаляются `song_midi_analyses`/`song_midi_notes`/`song_midi_tempo_changes`.
+  Идемпотентно (204), неизвестная песня — 404, роль — 422.
+- Удаление MIDI **не снимает** публикацию: результаты игроков остаются,
+  `is_published=true`, но `is_playable=false`; каталог показывает песню, клиент
+  блокирует START и сообщает недостающие роли. Админ решает, снимать ли с
+  публикации.
+- Клиент: `audio_mode` из каталога/деталей; `instrumental` скачивается как
+  `instrumental.mp3` и грузится в один внешний трек (track 0), три стем-трека
+  очищаются. В микшере режима `instrumental` — ровно 4 канала: LIVE GTR,
+  MIDI GTR, INSTRUMENTAL, METRONOME; стем-каналы скрыты. В `stems` — прежние 7.
+- Тесты: `tests/test_song_audio_mode.py`.
 
 ## Practice-раздел: `mode = "practice"` (без наград)
 
@@ -793,14 +865,28 @@ timeout)` — анонимные перегрузки; вариант с `bearer
   песня не назначена»; это нормальный ответ, кнопку официальной попытки нужно
   скрыть. Поле `weekday` — 0=Пн…6=Вс (UTC).
 - `startSelectedSong` / `downloadOnlineSong` — выбор строки каталога и загрузка ассетов по требованию.
-  В admin-превью запросы идут с `Authorization` (детали + каждый файл), иначе —
-  анонимно, как раньше.
+  `Authorization` отправляется всегда, когда пользователь вошёл (каталог,
+  детали и каждый файл): иначе тестировщик получает 404 на test-песне. При 401
+  клиент один раз делает `/auth/refresh` и повторяет запрос; если сессии нет —
+  каталог грузится анонимно, а следующее авторизованное действие просит логин.
 - Админ-превью: `onlineIsAdmin` (из `is_admin` в `/auth/me`), `adminPreviewMode`
-  (тумблер `ADMIN` в шапке, ключ `AdminPreviewMode` в `appProperties`),
-  `currentSessionIsPreview` (из `mode` ответа `/games/sessions`). Каталог в этом
-  режиме запрашивается как `/songs?limit=100&offset=0&include_drafts=1` с
-  токеном; строки с `is_published=false` помечаются бейджем `DRAFT`, а в игре и
-  на экране результатов рисуется «PREVIEW - NOT RANKED».
+  (тумблер `ADMIN` в шапке **и в разделе Songs**, ключ `AdminPreviewMode` в
+  `appProperties`), `currentSessionIsPreview` (из `mode` ответа
+  `/games/sessions`). Каталог в этом режиме запрашивается как
+  `/songs?limit=100&offset=0&include_drafts=1` с токеном; строки с
+  `is_published=false` помечаются бейджем `DRAFT`, test-песни — `TEST`, а в игре
+  и на экране результатов рисуется «PREVIEW - NOT RANKED».
+- Test-песни: `CatalogSong.isTest` (из `is_test`), бейдж `TEST`; попытка
+  приходит с `mode="normal"`, но сервер её не ранжирует.
+- Режим аудио: `CatalogSong.audioMode` (из `audio_mode`, отсутствие = `stems`),
+  `SongEntry.instrumental` (`instrumental.mp3`), `loadSongAudio` грузит его в
+  track 0 и очищает track 1–3. Микшер: `usesInstrumentalMixer()` → 4 канала
+  (LIVE GTR, MIDI GTR, INSTRUMENTAL, METRONOME), иначе 7; громкость
+  инструментала — `instrumentalMixerEnabled`/`instrumentalMixerVolume`,
+  флаг для аудио-потока — `instrumentalBackingActive` (atomic).
+- Неиграбельная строка (`readiness.is_playable=false`, например удалён MIDI):
+  `CatalogSong.playable=false`, START выключен, статус называет
+  `missing_roles`.
 - Practice-раздел: `currentSessionIsPractice` выставляется в
   `startSelectedSong()` для одиночного запуска (`!campaignFightActive &&
   !duelPending && !duelOnlinePlaybackPending`) и отправляется в
@@ -867,6 +953,18 @@ timeout)` — анонимные перегрузки; вариант с `bearer
   как на разрешение: сервер проверяет `users.is_admin` в БД на каждом запросе, а
   `include_drafts`/детали/скачивание черновика без admin-JWT дают 404 или
   публичный ответ.
+- `GET /songs…` с **невалидным** `Authorization` — это 401, не анонимный 200.
+  Это единственный способ отличить «истёк токен» от «нет тестировщиков»;
+  клиент обязан обновить токен и повторить, а не терять черновики/test-песни.
+  Без заголовка ответ по-прежнему 200.
+- Test-песня (`is_test=true`, непустой `song_access`) — публичная на вид, но
+  не в каталоге у посторонних и не в агрегатах. Её попытка **не ранжируется**
+  (нет XP/PB/Guitar Skills), хотя `mode` сессии `normal`.
+- `audio_mode` без поля = `stems`; не выводите режим из набора файлов.
+  Удаление MIDI не снимает публикацию: `readiness.is_playable=false`, и клиент
+  обязан блокировать START.
+- `DELETE /admin/songs/{id}/files/{role}` удаляет все версии роли и (для MIDI)
+  анализ; `Song.version` растёт, поэтому клиентский кэш инвалидируется.
 - Черновик (`mode="preview"`) не даёт XP, ачивок, личного рекорда и рейтинга.
   Не показывайте блок прогрессии по `finish` preview-сессии и не ждите строку в
   `/games/best-scores`.

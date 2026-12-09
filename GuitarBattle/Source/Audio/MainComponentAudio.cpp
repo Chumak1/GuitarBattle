@@ -1978,12 +1978,28 @@ void MainComponent::getNextAudioBlock(
         const double outputRate = cachedSampleRate.load(std::memory_order_relaxed);
         if (outputRate > 0.0 && currentSample + static_cast<uint64_t>(musicSamples) > songStart)
         {
-            const std::array<float, 4> gains = {
+            const std::array<float, 4> stemGains = {
                 midiDrumsEnabled.load(std::memory_order_relaxed) ? midiDrumsVolume.load(std::memory_order_relaxed) : 0.0f,
                 midiBassEnabled.load(std::memory_order_relaxed) ? midiBassVolume.load(std::memory_order_relaxed) : 0.0f,
                 midiRhythmGuitarEnabled.load(std::memory_order_relaxed) ? midiRhythmGuitarVolume.load(std::memory_order_relaxed) : 0.0f,
                 midiPianoEnabled.load(std::memory_order_relaxed) ? midiPianoVolume.load(std::memory_order_relaxed) : 0.0f
             };
+            // Instrumental mode: the single full-mix MP3 lives in track 0 and
+            // uses its own mute/volume pair; the other three tracks are always
+            // silent, so a stale stem from a previous song cannot leak through.
+            // Read-only atomics, no allocation or locking in this callback.
+            const bool instrumentalMode =
+                instrumentalBackingActive.load(std::memory_order_relaxed);
+            const std::array<float, 4> gains = instrumentalMode
+                ? std::array<float, 4>{
+                    instrumentalMixerEnabled.load(std::memory_order_relaxed)
+                        ? instrumentalMixerVolume.load(std::memory_order_relaxed)
+                        : 0.0f,
+                    0.0f,
+                    0.0f,
+                    0.0f
+                }
+                : stemGains;
             const int outputChannels = outputChannelCount;
             for (size_t trackIndex = 0; trackIndex < externalAudioTracks.size(); ++trackIndex)
             {

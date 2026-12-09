@@ -3,7 +3,7 @@
 
   const API_BASE = "/api/v1";
   const TOKEN_KEY = "guitarbattle.admin.token";
-  const AUDIO_ROLES = ["drums", "bass", "guitar", "others"];
+  const AUDIO_ROLES = ["drums", "bass", "guitar", "others", "instrumental"];
   const ALL_ROLES = ["midi", ...AUDIO_ROLES];
   const ROLE_LABELS = {
     midi: "MIDI",
@@ -11,6 +11,7 @@
     bass: "Бас",
     guitar: "Гитара",
     others: "Другое",
+    instrumental: "Инструментал",
     preview: "Preview Song (полный микс)",
   };
   const ROLE_ICONS = {
@@ -19,7 +20,13 @@
     bass: "bi-music-note",
     guitar: "bi-music-note-beamed",
     others: "bi-soundwave",
+    instrumental: "bi-boombox",
     preview: "bi-play-circle",
+  };
+  //: RU wording of the two audio modes (synchronised with the client strings).
+  const AUDIO_MODE_LABELS = {
+    stems: "Стемы",
+    instrumental: "Инструментал",
   };
   const READINESS = {
     empty: { label: "Нет файлов", className: "badge-empty" },
@@ -46,6 +53,12 @@
     formCharacterId: "",
     formStageId: "",
     visualsLoaded: false,
+    //: ``access_users`` of the song open in the editor (server-provided).
+    accessUsers: [],
+    accessResults: [],
+    accessSearched: false,
+    accessTimer: null,
+    accessRequestId: 0,
     total: 0,
     search: "",
     published: "",
@@ -384,7 +397,16 @@
     if (song.archived_at) {
       return '<span class="badge-soft badge-draft" title="Скрыта из каталога, результаты сохранены"><i class="bi bi-archive"></i>В архиве</span>';
     }
-    return song.is_published
+    // The server derives the status; the fallback keeps an older admin API
+    // (before migration 0040) usable.
+    const status = song.status || (song.is_published ? "published" : "draft");
+    if (status === "test") {
+      const count = Number(song.access_count) || 0;
+      return `<span class="badge-soft badge-test" title="Опубликована только для тестировщиков (${count})">
+        <i class="bi bi-people"></i>Тестовая${count ? ` · ${count}` : ""}
+      </span>`;
+    }
+    return status === "published"
       ? '<span class="badge-soft badge-published"><i class="bi bi-broadcast"></i>Опубликована</span>'
       : '<span class="badge-soft badge-draft"><i class="bi bi-pencil-square"></i>Черновик</span>';
   }
@@ -868,6 +890,196 @@
     showLogin();
   }
 
+  // -------------------------------------------------------------------------
+  // Tester access list of a song (mirrors admin-campaigns.js)
+  // -------------------------------------------------------------------------
+  const ACCESS_SEARCH_MIN = 2;
+  const ACCESS_SEARCH_DEBOUNCE = 300;
+
+  function songAccessRow(user) {
+    const id = escapeHtml(user.id);
+    const avatar = user.avatar
+      ? `<img class="campaign-access-avatar" src="${escapeHtml(user.avatar)}" alt="">`
+      : "";
+    return `
+      <li class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2"
+          data-song-access-user="${id}">
+        <div class="d-flex align-items-center gap-3 min-w-0">
+          ${avatar}
+          <div class="min-w-0">
+            <div class="fw-semibold text-truncate">${escapeHtml(user.display_name || user.username)}</div>
+            <div class="song-slug text-truncate">${escapeHtml(user.username)}</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-song-access-remove="${id}">
+          <i class="bi bi-person-dash me-1"></i>Удалить
+        </button>
+      </li>
+    `;
+  }
+
+  function songAccessResultRow(user) {
+    const id = escapeHtml(user.id);
+    return `
+      <li class="d-flex flex-wrap align-items-center justify-content-between gap-2 border rounded px-3 py-2"
+          data-song-access-result="${id}">
+        <div class="min-w-0">
+          <div class="fw-semibold text-truncate">${escapeHtml(user.display_name || user.username)}</div>
+          <div class="song-slug text-truncate">${escapeHtml(user.username)}</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-light" data-song-access-add="${id}">
+          <i class="bi bi-person-plus me-1"></i>Добавить
+        </button>
+      </li>
+    `;
+  }
+
+  function renderSongStatus(status, accessCount) {
+    const labels = { draft: "Черновик", test: "Тестовая", published: "Опубликована" };
+    const classes = { draft: "badge-draft", test: "badge-test", published: "badge-published" };
+    const current = labels[status] ? status : "draft";
+    const badge = el("songEditStatus");
+    if (badge) {
+      badge.textContent = labels[current];
+      badge.className = "badge-soft " + classes[current];
+    }
+    const count = el("songAccessServerCount");
+    if (count) count.textContent = "Доступ: " + (Number(accessCount) || 0);
+  }
+
+  function renderSongAccess() {
+    const list = el("songAccessList");
+    if (list) {
+      list.innerHTML = state.accessUsers.map(songAccessRow).join("");
+    }
+    const empty = el("songAccessEmpty");
+    if (empty) empty.hidden = state.accessUsers.length > 0;
+    const selected = el("songAccessSelectedCount");
+    if (selected) selected.textContent = "Выбрано: " + state.accessUsers.length;
+
+    const holder = el("songAccessResults");
+    if (!holder) {
+      return;
+    }
+    const listed = new Set(state.accessUsers.map((user) => String(user.id)));
+    const visible = state.accessResults.filter((user) => !listed.has(String(user.id)));
+    if (!state.accessSearched) {
+      holder.innerHTML = "";
+    } else if (!visible.length) {
+      holder.innerHTML =
+        '<p class="form-hint mb-0">Совпадений нет или все найденные игроки уже в списке.</p>';
+    } else {
+      holder.innerHTML = visible.map(songAccessResultRow).join("");
+    }
+  }
+
+  function resetSongAccessSearch() {
+    if (state.accessTimer) clearTimeout(state.accessTimer);
+    state.accessTimer = null;
+    state.accessResults = [];
+    state.accessSearched = false;
+    state.accessRequestId += 1;
+    const input = el("songAccessSearch");
+    if (input) input.value = "";
+  }
+
+  function scheduleSongAccessSearch() {
+    const input = el("songAccessSearch");
+    if (!input) return;
+    const term = input.value.trim();
+    if (state.accessTimer) clearTimeout(state.accessTimer);
+    state.accessTimer = null;
+    if (term.length < ACCESS_SEARCH_MIN) {
+      state.accessResults = [];
+      state.accessSearched = false;
+      renderSongAccess();
+      return;
+    }
+    state.accessTimer = setTimeout(() => {
+      state.accessTimer = null;
+      runSongAccessSearch(term);
+    }, ACCESS_SEARCH_DEBOUNCE);
+  }
+
+  async function runSongAccessSearch(term) {
+    const requestId = ++state.accessRequestId;
+    try {
+      const data = await request(
+        "/admin/users?search=" + encodeURIComponent(term) + "&limit=8",
+      );
+      if (requestId !== state.accessRequestId) return;
+      state.accessResults = (data && data.items) || [];
+      state.accessSearched = true;
+      renderSongAccess();
+    } catch (error) {
+      if (requestId !== state.accessRequestId) return;
+      showFormAlert(el("songFormAlert"), friendlyErrorMessage(error));
+    }
+  }
+
+  async function addSongAccess(userId) {
+    const songId = el("songId").value;
+    if (!songId) return;
+    if (state.accessUsers.some((user) => String(user.id) === String(userId))) return;
+    showFormAlert(el("songFormAlert"), "");
+    try {
+      const saved = await request(`/admin/songs/${songId}/access`, {
+        method: "POST",
+        body: JSON.stringify({ user_ids: [userId] }),
+      });
+      state.accessUsers = Array.isArray(saved.access_users) ? saved.access_users.slice() : [];
+      resetSongAccessSearch();
+      renderSongAccess();
+      renderSongStatus(saved.status, saved.access_count);
+      showToast("Доступ выдан.");
+      await loadSongs();
+    } catch (error) {
+      showFormAlert(el("songFormAlert"), friendlyErrorMessage(error));
+    }
+  }
+
+  async function removeSongAccess(userId) {
+    const songId = el("songId").value;
+    if (!songId) return;
+    const user = state.accessUsers.find((item) => String(item.id) === String(userId));
+    const label = user ? user.display_name || user.username : "игрока";
+    if (!window.confirm(`Убрать доступ игрока «${label}»?`)) return;
+    showFormAlert(el("songFormAlert"), "");
+    try {
+      const saved = await request(
+        `/admin/songs/${songId}/access/` + encodeURIComponent(userId),
+        { method: "DELETE" },
+      );
+      state.accessUsers = Array.isArray(saved.access_users) ? saved.access_users.slice() : [];
+      resetSongAccessSearch();
+      renderSongAccess();
+      renderSongStatus(saved.status, saved.access_count);
+      showToast("Доступ отозван.");
+      await loadSongs();
+    } catch (error) {
+      showFormAlert(el("songFormAlert"), friendlyErrorMessage(error));
+    }
+  }
+
+  async function loadSongAccess(songId) {
+    try {
+      const detail = await request(`/admin/songs/${songId}`);
+      state.accessUsers = Array.isArray(detail.access_users) ? detail.access_users.slice() : [];
+      // Keep the audio-mode selector in sync with the stored value as well.
+      if (el("songId").value === songId) {
+        el("songAudioMode").value = detail.audio_mode || "stems";
+      }
+      renderSongAccess();
+      renderSongStatus(
+        detail.status || (detail.is_published ? "published" : "draft"),
+        detail.access_count,
+      );
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) return;
+      showFormAlert(el("songFormAlert"), friendlyErrorMessage(error));
+    }
+  }
+
   async function openSongModal(song = null) {
     const form = el("songForm");
     form.reset();
@@ -892,8 +1104,22 @@
       song?.daily_weekday === null || song?.daily_weekday === undefined
         ? ""
         : String(song.daily_weekday);
+    // Audio mode is chosen explicitly by the administrator; absence means the
+    // historical four-stem rule.
+    el("songAudioMode").value = song?.audio_mode === "instrumental" ? "instrumental" : "stems";
     renderSongVisualSelects(song?.character_id || "", song?.stage_id || "");
     el("songDescription").value = song?.description || "";
+    // The tester list only exists once the song has an id; a new song shows the
+    // section after it is created (the file manager opens right away).
+    const accessSection = el("songAccessSection");
+    if (accessSection) accessSection.hidden = !song;
+    state.accessUsers = Array.isArray(song?.access_users) ? song.access_users.slice() : [];
+    resetSongAccessSearch();
+    renderSongAccess();
+    renderSongStatus(
+      song?.status || (song?.is_published ? "published" : "draft"),
+      song?.access_count,
+    );
     el("songModalTitle").textContent = song ? "Редактировать песню" : "Новая песня";
     el("songModalSubtitle").textContent = song
       ? "Измените метаданные. Файлы и публикация остаются без изменений."
@@ -901,6 +1127,12 @@
     el("songSaveLabel").textContent = song ? "Сохранить изменения" : "Создать песню";
     updateDurationPreview();
     showModal("songModal");
+
+    // The list row carries ``access_count`` but not the tester list itself, so
+    // the editor refreshes the detail once to show the real names.
+    if (song) {
+      loadSongAccess(song.id);
+    }
   }
 
   function setSongSaving(saving) {
@@ -938,6 +1170,9 @@
       difficulty: Number(el("songDifficulty").value),
       duration_seconds: Number(el("songDuration").value),
       description: el("songDescription").value.trim() || null,
+      // Which audio set makes the song playable. Always sent, so switching the
+      // selector is saved on the next SAVE.
+      audio_mode: el("songAudioMode").value === "instrumental" ? "instrumental" : "stems",
       // Always sent so that an explicit "Не задано" clears an existing slot;
       // PATCH treats a present null as "remove the song from the schedule".
       daily_weekday: dailyWeekday === "" ? null : Number(dailyWeekday),
@@ -1396,12 +1631,18 @@
     const rows = files.length
       ? files.map((file) => fileVersionHtml(kind, file)).join("")
       : '<div class="file-meta">Файл не загружен</div>';
-    const deleteButton = options.deleteButton
+    const deleteButton = kind === "preview"
       ? `<button type="button" class="btn btn-sm btn-outline-danger" data-delete-preview
                  title="Удалить Preview Song" aria-label="Удалить Preview Song" ${files.length ? "" : "hidden"}>
            <i class="bi bi-trash3"></i>
          </button>`
-      : "";
+      : (kind === "midi" || kind === "audio")
+        ? `<button type="button" class="btn btn-sm btn-outline-danger" data-delete-role="${escapeHtml(role || kind)}"
+                   title="Удалить ${escapeHtml(label)} (все версии)" aria-label="Удалить ${escapeHtml(label)}"
+                   ${files.length ? "" : "disabled"}>
+             <i class="bi bi-trash3"></i>
+           </button>`
+        : "";
     return `
       <div class="file-slot" data-key="${escapeHtml(key)}">
         <div class="file-slot-head">
@@ -1436,22 +1677,32 @@
   function renderReadiness(detail) {
     const readiness = detail.readiness || {};
     const available = new Set(readiness.available_roles || []);
+    const missingRoles = readiness.missing_roles || [];
     const info = READINESS[readiness.state] || READINESS.empty;
-    const percent = Math.round((available.size / ALL_ROLES.length) * 100);
-    const roleChips = ALL_ROLES.map((role) => `
+    // The mode decides which files are required: four stems or one instrumental.
+    // Older payloads (before migration 0041) carry neither field → stems.
+    const mode = readiness.audio_mode || detail.audio_mode || "stems";
+    // Required roles = what this mode asked for (available + missing). Never
+    // fall back to every role, or an instrumental song would look 1/6 ready.
+    const roles = [...available, ...missingRoles.filter((role) => !available.has(role))];
+    const total = roles.length || 1;
+    const percent = Math.round((available.size / total) * 100);
+    const roleChips = roles.map((role) => `
       <span class="role-chip ${available.has(role) ? "is-ready" : ""}">
-        <i class="bi ${available.has(role) ? "bi-check2" : "bi-dash"}"></i>${ROLE_LABELS[role]}
+        <i class="bi ${available.has(role) ? "bi-check2" : "bi-dash"}"></i>${ROLE_LABELS[role] || role}
       </span>
     `).join("");
-    const missing = (readiness.missing_roles || []).map((role) => ROLE_LABELS[role] || role);
+    const missing = missingRoles.map((role) => ROLE_LABELS[role] || role);
+    const modeLabel = AUDIO_MODE_LABELS[mode] || mode;
     return `
       <div class="readiness-head">
         <div>
           <div class="readiness-title">
             <span class="badge-soft ${info.className} me-1">${info.label}</span>
             ${readiness.publish_ready ? "Можно публиковать" : "Публикация пока недоступна"}
+            <span class="badge-soft badge-midi ms-1">${escapeHtml(modeLabel)}</span>
           </div>
-          <div class="readiness-sub">${available.size} из ${ALL_ROLES.length} файлов загружено${missing.length ? ` · не хватает: ${escapeHtml(missing.join(", "))}` : ""}</div>
+          <div class="readiness-sub">${available.size} из ${roles.length} файлов режима «${escapeHtml(modeLabel)}»${missing.length ? ` · не хватает: ${escapeHtml(missing.join(", "))}` : ""}</div>
         </div>
         <div class="text-secondary small">${readiness.is_playable ? "MIDI готов" : "Нужен MIDI"}</div>
       </div>
@@ -1533,6 +1784,9 @@
     });
     body.querySelectorAll("[data-delete-preview]").forEach((button) => {
       button.addEventListener("click", () => deletePreview(button));
+    });
+    body.querySelectorAll("[data-delete-role]").forEach((button) => {
+      button.addEventListener("click", () => deleteFileRole(button));
     });
   }
 
@@ -1745,6 +1999,35 @@
     }
   }
 
+  async function deleteFileRole(button) {
+    const song = state.currentSong;
+    const role = button?.dataset?.deleteRole;
+    if (!song || !role) {
+      return;
+    }
+    const label = ROLE_LABELS[role] || role;
+    const message = role === "midi"
+      ? `Удалить MIDI песни «${song.title}»?\n\n` +
+        "Песня станет неиграбельной: пропадут табы, подсчёт нот и возможность запуска, " +
+        "пока не будет загружен новый MIDI. Публикация и результаты игроков сохранятся. " +
+        "Все версии MIDI и сохранённый анализ будут удалены."
+      : `Удалить «${label}» песни «${song.title}»? Все версии этого файла будут удалены. ` +
+        "Если он нужен для выбранного режима, песня станет неготова к публикации.";
+    if (!window.confirm(message)) {
+      return;
+    }
+    setSlotBusy(button, true);
+    try {
+      await request(`/admin/songs/${song.id}/files/${role}`, { method: "DELETE" });
+      showToast(`Файл «${label}» удалён.`);
+      state.analysis = null;
+      await refreshCurrentSong();
+    } catch (error) {
+      showToast(friendlyErrorMessage(error), "danger");
+      setSlotBusy(button, false);
+    }
+  }
+
   async function deletePreview(button) {
     const song = state.currentSong;
     if (!song) {
@@ -1918,6 +2201,17 @@
       state.formStageId = el("songStage").value;
     });
     el("songForm").addEventListener("submit", saveSong);
+
+    // Tester picker of the song editor (mirrors the tower editor).
+    el("songAccessSearch")?.addEventListener("input", scheduleSongAccessSearch);
+    el("songAccessResults")?.addEventListener("click", (event) => {
+      const add = event.target.closest("[data-song-access-add]");
+      if (add) addSongAccess(add.getAttribute("data-song-access-add"));
+    });
+    el("songAccessList")?.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-song-access-remove]");
+      if (remove) removeSongAccess(remove.getAttribute("data-song-access-remove"));
+    });
 
     el("confirmDeleteButton").addEventListener("click", confirmDelete);
     el("passwordForm").addEventListener("submit", savePassword);

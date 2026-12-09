@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.api.v1.auth import get_current_user
@@ -18,8 +18,10 @@ from app.config import settings
 from app.database import get_db
 from app.models.gameplay_visuals import StageLevel, UiCharacter
 from app.models.song import Song, SongFile
+from app.models.song_midi import SongMidiAnalysis, SongMidiNote, SongMidiTempoChange
 from app.models.user import User
 from app.schemas.admin_songs import (
+    AdminSongAccessUpdate,
     AdminSongAssetsResponse,
     AdminSongCreate,
     AdminSongDetailResponse,
@@ -39,8 +41,17 @@ from app.services.guitar_pro import (
     GuitarProUnsupportedFormat,
     guitar_pro_to_midi,
 )
+from app.services.song_access import (
+    add_song_access,
+    remove_song_access,
+    song_access_counts,
+    song_access_users,
+    song_status,
+)
 from app.services.song_archive import SongUsage, archive_song, restore_song, song_usage
 from app.services.song_assets import (
+    AUDIO_ROLES,
+    INSTRUMENTAL_ROLE,
     PREVIEW_ROLE,
     build_readiness,
     deactivate_role_files,
@@ -104,10 +115,30 @@ def _validate_song_visuals(
         )
 
 
-def _admin_song_response(song: Song, files_by_role: dict[str, SongFile]) -> AdminSongResponse:
+def _apply_admin_status(
+    result: AdminSongResponse,
+    access_count: int,
+    access_users: list | None = None,
+) -> None:
+    """Fill the derived publication fields (additive, admin-only)."""
+    count = int(access_count or 0)
+    result.status = song_status(bool(result.is_published), count)
+    result.is_test = count > 0
+    result.access_count = count
+    result.access_users = access_users
+
+
+def _admin_song_response(
+    song: Song,
+    files_by_role: dict[str, SongFile],
+    *,
+    access_count: int | None = None,
+    access_users: list | None = None,
+) -> AdminSongResponse:
     result = AdminSongResponse.model_validate(song)
-    result.readiness = build_readiness(files_by_role)
+    result.readiness = build_readiness(files_by_role, song.audio_mode)
     _apply_admin_visuals(song, result)
+    _apply_admin_status(result, access_count or 0, access_users)
     preview = files_by_role.get(PREVIEW_ROLE)
     # Additive field for the web admin player. The URL is the admin-only
     # download route, so it never exposes the preview outside ``/admin``.
@@ -117,6 +148,14 @@ def _admin_song_response(song: Song, files_by_role: dict[str, SongFile]) -> Admi
         else None
     )
     return result
+
+
+def _admin_song_payload(
+    db: Session, song: Song, files_by_role: dict[str, SongFile]
+) -> AdminSongResponse:
+    """Single-song admin payload with the tester count of this song."""
+    count = song_access_counts(db, [song.id]).get(song.id, 0)
+    return _admin_song_response(song, files_by_role, access_count=count)
 
 
 def _usage_conflict_detail(usage: SongUsage) -> str:
@@ -132,10 +171,14 @@ def _admin_song_detail(
     song: Song,
     files_by_role: dict[str, SongFile],
     all_files: Sequence[SongFile] | None = None,
+    *,
+    access_count: int | None = None,
+    access_users: list | None = None,
 ) -> AdminSongDetailResponse:
     result = AdminSongDetailResponse.model_validate(song)
-    result.readiness = build_readiness(files_by_role)
+    result.readiness = build_readiness(files_by_role, song.audio_mode)
     _apply_admin_visuals(song, result)
+    _apply_admin_status(result, access_count or 0, access_users)
 
     def optional(role: str) -> AdminSongFileResponse | None:
         stored_file = files_by_role.get(role)
@@ -149,6 +192,7 @@ def _admin_song_detail(
             guitar=optional("guitar"),
             others=optional("others"),
         ),
+        instrumental=optional(INSTRUMENTAL_ROLE),
         preview=optional(PREVIEW_ROLE),
     )
     # Mirrors ``assets.preview.download_url`` so the web admin can start the
@@ -185,7 +229,15 @@ def list_all_songs(
     total = db.scalar(select(func.count()).select_from(Song).where(*filters)) or 0
     items = db.scalars(select(Song).where(*filters).order_by(Song.updated_at.desc(), Song.id.asc()).limit(limit).offset(offset)).all()
     files_by_song = load_active_files_by_song(db, (song.id for song in items))
-    responses = [_admin_song_response(song, files_by_song.get(song.id, {})) for song in items]
+    counts = song_access_counts(db, (song.id for song in items))
+    responses = [
+        _admin_song_response(
+            song,
+            files_by_song.get(song.id, {}),
+            access_count=counts.get(song.id, 0),
+        )
+        for song in items
+    ]
     return AdminSongListResponse(items=responses, total=total, limit=limit, offset=offset)
 
 @router.post("", response_model=AdminSongResponse, status_code=status.HTTP_201_CREATED, summary="Create a song draft")
@@ -203,7 +255,7 @@ def create_song(payload: AdminSongCreate, db: Session = Depends(get_db), _: User
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Song slug already exists")
-    return _admin_song_response(song, {})
+    return _admin_song_payload(db, song, {})
 
 @router.get("/{song_id}", response_model=AdminSongDetailResponse, summary="Get a song, including drafts")
 def get_admin_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> AdminSongDetailResponse:
@@ -216,7 +268,13 @@ def get_admin_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depen
         .where(SongFile.song_id == song.id)
         .order_by(SongFile.created_at.desc(), SongFile.id.asc())
     ).all()
-    return _admin_song_detail(song, files_by_role, all_files)
+    return _admin_song_detail(
+        song,
+        files_by_role,
+        all_files,
+        access_count=song_access_counts(db, [song.id]).get(song.id, 0),
+        access_users=song_access_users(db, song.id),
+    )
 
 @router.patch("/{song_id}", response_model=AdminSongResponse, summary="Update song metadata")
 def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> AdminSongResponse:
@@ -226,7 +284,7 @@ def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(g
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-        return _admin_song_response(song, files_by_role)
+        return _admin_song_payload(db, song, files_by_role)
     non_nullable_fields = {
         "slug",
         "title",
@@ -236,6 +294,7 @@ def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(g
         "time_signature_denominator",
         "difficulty",
         "duration_seconds",
+        "audio_mode",
     }
     if any(key in non_nullable_fields and value is None for key, value in changes.items()):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Required song fields cannot be null")
@@ -268,7 +327,7 @@ def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(g
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Song slug already exists")
     files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-    return _admin_song_response(song, files_by_role)
+    return _admin_song_payload(db, song, files_by_role)
 
 @router.post("/{song_id}/publish", response_model=AdminSongResponse, summary="Publish a song")
 def publish_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> AdminSongResponse:
@@ -284,7 +343,7 @@ def publish_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depends
     db.commit()
     db.refresh(song)
     files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-    return _admin_song_response(song, files_by_role)
+    return _admin_song_payload(db, song, files_by_role)
 
 @router.post("/{song_id}/unpublish", response_model=AdminSongResponse, summary="Unpublish a song")
 def unpublish_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> AdminSongResponse:
@@ -295,7 +354,7 @@ def unpublish_song(song_id: UUID, db: Session = Depends(get_db), _: User = Depen
     db.commit()
     db.refresh(song)
     files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-    return _admin_song_response(song, files_by_role)
+    return _admin_song_payload(db, song, files_by_role)
 
 @router.delete(
     "/{song_id}",
@@ -374,7 +433,7 @@ def archive_song_endpoint(
     db.commit()
     db.refresh(song)
     files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-    return _admin_song_response(song, files_by_role)
+    return _admin_song_payload(db, song, files_by_role)
 
 
 @router.post(
@@ -395,7 +454,7 @@ def restore_song_endpoint(
     db.commit()
     db.refresh(song)
     files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
-    return _admin_song_response(song, files_by_role)
+    return _admin_song_payload(db, song, files_by_role)
 
 
 @router.post(
@@ -525,10 +584,11 @@ async def upload_song_audio_stem(
 ) -> SongFile:
     """Upload one MP3 asset of a song.
 
-    ``role`` is one of the four gameplay stems or ``preview`` — the optional
-    full mix used by non-gameplay song screens. Previews share the stem rules
-    (MP3 only, same size limit, versioning: the new upload becomes the active
-    file and the previous one stays archived), but they are excluded from
+    ``role`` is one of the four gameplay stems, ``instrumental`` (the single
+    full mix used when ``songs.audio_mode == "instrumental"``) or ``preview`` —
+    the optional full mix used by non-gameplay song screens. Previews share the
+    stem rules (MP3 only, same size limit, versioning: the new upload becomes the
+    active file and the previous one stays archived), but they are excluded from
     readiness and publication requirements.
     """
     song = db.get(Song, song_id)
@@ -536,10 +596,13 @@ async def upload_song_audio_stem(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
 
     role = role.strip().lower()
-    if role not in {"drums", "bass", "guitar", "others", PREVIEW_ROLE}:
+    if role not in {*AUDIO_ROLES, PREVIEW_ROLE}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Audio role must be one of: drums, bass, guitar, others, preview",
+            detail=(
+                "Audio role must be one of: "
+                + ", ".join((*AUDIO_ROLES, PREVIEW_ROLE))
+            ),
         )
 
     original_name = Path(file.filename or "").name
@@ -645,6 +708,100 @@ def delete_song_preview(
     object_keys = [record.object_key for record in previews]
     for record in previews:
         db.delete(record)
+    db.commit()
+
+    # Files are removed after the transaction: a failed commit leaves the rows
+    # and their files consistent. A missing file never blocks the endpoint.
+    storage_root = settings.song_files_dir.resolve()
+    for object_key in object_keys:
+        target = (storage_root / object_key).resolve()
+        if not target.is_relative_to(storage_root):
+            continue
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+#: Roles the admin may remove completely. ``preview`` keeps its dedicated
+#: route above; the generic route accepts it too, so there is one code path.
+DELETABLE_FILE_ROLES = ("midi", *AUDIO_ROLES, PREVIEW_ROLE)
+
+
+@router.delete(
+    "/{song_id}/files/{role}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete every stored version of one file role",
+)
+def delete_song_file_role(
+    song_id: UUID,
+    role: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> Response:
+    """Remove **all** versions of ``role`` from the song.
+
+    Covers ``midi``, the four stems, ``instrumental`` and ``preview``:
+
+    * MIDI deletion also removes the derived analysis rows (``song_midi_notes``,
+      ``song_midi_tempo_changes``, ``song_midi_analyses``), because they are
+      keyed by the deleted ``song_files.id`` and would otherwise be unreachable.
+    * ``Song.version`` is bumped for every gameplay role (MIDI included) so the
+      clients drop their cached chart/stems; a preview is outside the gameplay
+      asset set and does not bump it.
+    * Idempotent: a role that is already absent answers ``204``.
+    * Unknown song -> 404, unknown role -> 422.
+    * ``is_published`` is deliberately **not** changed: a published song whose
+      MIDI was deleted stays published (its history and results stay valid),
+      but readiness reports ``is_playable=false`` and the catalogue/start path
+      must not offer it. The admin UI shows the warning; the administrator
+      decides whether to unpublish.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    normalized = role.strip().lower()
+    if normalized not in DELETABLE_FILE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "File role must be one of: "
+                + ", ".join(DELETABLE_FILE_ROLES)
+            ),
+        )
+
+    records = db.scalars(
+        select(SongFile).where(
+            SongFile.song_id == song_id,
+            SongFile.role == normalized,
+        )
+    ).all()
+    if not records:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    object_keys = [record.object_key for record in records]
+    if normalized == "midi":
+        file_ids = [record.id for record in records]
+        # Deleting the analysis explicitly keeps the rows in sync even if a
+        # database was created before the ON DELETE CASCADE existed.
+        db.execute(
+            delete(SongMidiNote).where(SongMidiNote.song_file_id.in_(file_ids))
+        )
+        db.execute(
+            delete(SongMidiTempoChange).where(
+                SongMidiTempoChange.song_file_id.in_(file_ids)
+            )
+        )
+        db.execute(
+            delete(SongMidiAnalysis).where(SongMidiAnalysis.song_file_id.in_(file_ids))
+        )
+
+    for record in records:
+        db.delete(record)
+    if normalized != PREVIEW_ROLE:
+        song.version += 1
     db.commit()
 
     # Files are removed after the transaction: a failed commit leaves the rows
@@ -892,4 +1049,75 @@ def analyze_song_midi(
         ],
         notes=[MidiNoteResponse.model_validate(note) for note in response_notes],
         parsed_at=analysis.parsed_at,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tester access list (a "test" song)
+# ---------------------------------------------------------------------------
+@router.post(
+    "/{song_id}/access",
+    response_model=AdminSongResponse,
+    summary="Grant access to a test song",
+)
+def add_song_access_route(
+    song_id: UUID,
+    payload: AdminSongAccessUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongResponse:
+    """Add accounts to the tester list and return the updated song.
+
+    Fully idempotent: ids already in the list are skipped, and an empty
+    ``user_ids`` is a no-op that answers the current payload. An unknown id
+    rejects the **whole** request with 404 ``Unknown user ids: ...`` and nothing
+    is written, so a typo cannot half-apply a batch.
+
+    The effect is immediate: a published song with a non-empty list stops being
+    public and starts being visible to exactly the listed accounts
+    (``status = "test"``). The returned ``access_users`` / ``access_count`` /
+    ``status`` reflect the stored state.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+    add_song_access(db, song, payload.user_ids)
+    db.refresh(song)
+    files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
+    return _admin_song_response(
+        song,
+        files_by_role,
+        access_count=song_access_counts(db, [song.id]).get(song.id, 0),
+        access_users=song_access_users(db, song.id),
+    )
+
+
+@router.delete(
+    "/{song_id}/access/{user_id}",
+    response_model=AdminSongResponse,
+    summary="Revoke access to a test song",
+)
+def remove_song_access_route(
+    song_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongResponse:
+    """Remove one account from the tester list and return the updated song.
+
+    A user who is not listed -> 404 ``User is not in the song access list``.
+    Removing the last tester turns the song back into a public one
+    (``status = "published"``) while it stays published.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+    remove_song_access(db, song, user_id)
+    db.refresh(song)
+    files_by_role = load_active_files_by_song(db, [song.id]).get(song.id, {})
+    return _admin_song_response(
+        song,
+        files_by_role,
+        access_count=song_access_counts(db, [song.id]).get(song.id, 0),
+        access_users=song_access_users(db, song.id),
     )

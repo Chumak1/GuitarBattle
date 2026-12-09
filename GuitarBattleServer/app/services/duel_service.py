@@ -36,6 +36,7 @@ from app.models.user import User
 from app.services import duel_rules, guitar_skills, reward_config
 from app.services.gameplay_media import character_sheet_url
 from app.services.midi_parser import MidiParseError, parse_midi
+from app.services.song_access import song_is_public, song_is_visible
 from app.services.progression import (
     difficulty_factor,
     level_for_xp,
@@ -710,6 +711,15 @@ def create_match(
     if song is None:
         raise DuelError(404, "song_not_found", "Song not found")
     if not song.is_published:
+        raise DuelError(422, "song_not_published", "Song is not published")
+    # A published *test* song is visible only to its listed testers (and
+    # administrators); everybody else cannot start a duel on it.
+    if not song_is_visible(db, song, user):
+        raise DuelError(422, "song_not_published", "Song is not published")
+    # An online match pairs two accounts, so a test song cannot be queued for a
+    # random opponent: it would leak the song to a non-tester. Bot duels remain
+    # available for testing.
+    if mode != "bot" and not song_is_public(db, song):
         raise DuelError(422, "song_not_published", "Song is not published")
 
     note_count, note_times = load_chart(db, song)

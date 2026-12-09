@@ -8,7 +8,7 @@ from app.api.v1.auth import get_current_user
 from app.database import get_db
 from app.models.game_session import GameSession, Score
 from app.models.progression import DailyResult
-from app.models.song import Song
+from app.models.song import Song, SongAccess
 from app.models.user import User
 from app.schemas.games import (
     GameHistoryItem,
@@ -26,6 +26,7 @@ from app.schemas.guitar_skills import (
 )
 from app.schemas.reward_rules import GameplayRulesResponse
 from app.services import guitar_skills, progression, reward_config
+from app.services.song_access import public_song_clause, song_is_public, song_visibility_clause
 
 router = APIRouter(tags=["games"])
 
@@ -55,11 +56,15 @@ def create_session(payload: GameSessionCreate, db: Session = Depends(get_db),
         select(Song).where(
             Song.id == payload.song_id,
             Song.archived_at.is_(None),
+            song_visibility_clause(user),
         )
     )
-    if song is None or (
-        not song.is_published and (payload.daily or not user.is_admin)
-    ):
+    if song is None:
+        raise HTTPException(status_code=404, detail="Published song not found")
+
+    # The daily challenge is public by definition: a draft or a *test* song can
+    # never be the song of the day, not even for an administrator.
+    if payload.daily and not song_is_public(db, song):
         raise HTTPException(status_code=404, detail="Published song not found")
 
     mode = "normal" if song.is_published else "preview"
@@ -154,6 +159,18 @@ def finish_session(session_id: UUID, payload: ScoreSubmit, db: Session = Depends
     if song is None:  # pragma: no cover - enforced by the foreign key
         raise HTTPException(status_code=404, detail="Song not found")
 
+    # A published *test* song is visible only to its testers and is not part of
+    # the public catalogue yet. Its attempt is stored for history but ranked
+    # nowhere: no XP (which would feed the Guitar Skills progression component),
+    # no achievements, no personal best and no leaderboard row.
+    is_test_song = (
+        session.mode not in ("preview", "practice")
+        and db.scalar(
+            select(SongAccess.id).where(SongAccess.song_id == song.id).limit(1)
+        )
+        is not None
+    )
+
     # Serialise per player: XP, level and personal bests are read-modify-write.
     db.refresh(user, with_for_update=True)
 
@@ -184,7 +201,7 @@ def finish_session(session_id: UUID, payload: ScoreSubmit, db: Session = Depends
     # ``preview`` and ``practice`` stay unranked and keep ``NULL``.
     payload_data["normalized_score"] = (
         None
-        if session.mode in ("preview", "practice")
+        if session.mode in ("preview", "practice") or is_test_song
         else progression.normalized_score(
             score_points=payload_data["score_points"],
             completion_percent=payload_data["completion_percent"],
@@ -198,12 +215,13 @@ def finish_session(session_id: UUID, payload: ScoreSubmit, db: Session = Depends
     session.finished_at = datetime.now(timezone.utc)
     db.add(score)
 
-    if session.mode in ("preview", "practice"):
-        # History-only attempt: a preview of an unpublished draft and a
-        # Practice-section run both store the score row but award nothing — no
-        # XP, no achievements, no daily result, no personal best (which would
-        # feed best-scores) and no rating row. ``apply_attempt_progression`` is
-        # deliberately skipped: it also writes ``song_best_scores``.
+    if session.mode in ("preview", "practice") or is_test_song:
+        # History-only attempt: a preview of an unpublished draft, a
+        # Practice-section run and a *test* song attempt all store the score row
+        # but award nothing — no XP, no achievements, no daily result, no
+        # personal best (which would feed best-scores) and no rating row.
+        # ``apply_attempt_progression`` is deliberately skipped: it also writes
+        # ``song_best_scores``.
         try:
             db.commit()
         except IntegrityError:
@@ -401,8 +419,9 @@ def leaderboard(song_slug: str | None = None, limit: int = Query(default=20, ge=
             .join(GameSession, GameSession.id == Score.session_id)
             .join(User, User.id == GameSession.user_id)
             .join(Song, Song.id == GameSession.song_id)
-            .where(GameSession.status == "finished", User.is_active.is_(True), Song.is_published.is_(True),
-                   Song.archived_at.is_(None), GameSession.mode != "practice"))
+            .where(GameSession.status == "finished", User.is_active.is_(True),
+                   public_song_clause(), Song.archived_at.is_(None),
+                   GameSession.mode != "practice"))
     if song_slug:
         stmt = stmt.where(Song.slug == song_slug)
     rows = db.execute(stmt.order_by(Score.score_points.desc(), Score.accuracy_percent.desc(),

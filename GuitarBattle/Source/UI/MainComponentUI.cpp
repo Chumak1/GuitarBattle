@@ -573,6 +573,29 @@ void MainComponent::SongListModel::paintListBoxItem(int rowNumber,
         }
     }
 
+    // A published *test* song (visible only to its testers and admins): same
+    // pill geometry, so the tester knows it is not public yet.
+    if (song.published && song.isTest)
+    {
+        tagLine = tagLine.withTrimmedRight(tagGap);
+
+        const int testWidth = juce::jmin(44, tagLine.getWidth());
+
+        if (testWidth >= 32)
+        {
+            auto testSlot = tagLine.removeFromRight(testWidth);
+            const auto testPill = testSlot.withSizeKeepingCentre(
+                testWidth, juce::jmin(16, testSlot.getHeight())).toFloat();
+
+            g.setColour(UiColors::info.withAlpha(rowIsSelected ? 0.26f : 0.18f));
+            g.fillRoundedRectangle(testPill, 6.0f);
+            g.setColour(UiColors::info);
+            g.setFont(tagFont);
+            g.drawFittedText("TEST", testPill.toNearestInt().reduced(3, 0),
+                             juce::Justification::centred, 1, 0.8f);
+        }
+    }
+
     // Fitted text with a horizontal-scale floor: never truncate the digits.
     g.setColour(best > 0 ? UiColors::accent : UiColors::muted.withAlpha(0.55f));
     g.setFont(GameUi::font(10.0f, true));
@@ -634,10 +657,14 @@ void MainComponent::selectCatalogSong(int index)
 
 void MainComponent::updateStartButtonState()
 {
-    // Access never depends on the player level: the button is enabled as soon
-    // as the catalogue has a selected row.
-    songPridumayButton.setEnabled(juce::isPositiveAndBelow(
-        selectedCatalogIndex, static_cast<int>(catalogSongs.size())));
+    // Access never depends on the player level, but the server readiness does
+    // matter: a song without MIDI cannot produce a chart, so START stays off and
+    // the status label names the missing files.
+    const bool hasRow = juce::isPositiveAndBelow(
+        selectedCatalogIndex, static_cast<int>(catalogSongs.size()));
+    const bool playable = hasRow
+        && catalogSongs[static_cast<size_t>(selectedCatalogIndex)].playable;
+    songPridumayButton.setEnabled(playable);
 }
 
 void MainComponent::updateSongBestScoreLabels()
@@ -1987,7 +2014,7 @@ void MainComponent::paintOverlay(juce::Graphics& g)
                      juce::Rectangle<float>(mixer.getRight() - 122.0f,
                                             mixer.getY() + 8.0f,
                                             100.0f, 20.0f),
-                     "7 CHANNELS",
+                     usesInstrumentalMixer() ? "4 CHANNELS" : "7 CHANNELS",
                      UiColors::green,
                      false);
 
@@ -2370,7 +2397,7 @@ void MainComponent::resized()
     // but they never paint.
     supportButton.setVisible (false);
     feedbackButton.setVisible (false);
-    adminPreviewButton.setVisible (profileSection && onlineIsAdmin
+    adminPreviewButton.setVisible((profileSection || songsSection) && onlineIsAdmin
                                    && onlineAccessToken.isNotEmpty());
     currentUserLabel.setVisible (false);
     quitButton.setVisible (false);
@@ -2477,26 +2504,35 @@ void MainComponent::resized()
                            || finishedScreen || readyScreen)
                           && ! campaignContentLoading);
     distortionButton.setVisible(false);
-    liveGuitarButton.setVisible(showGame || readyScreen);
-    liveGuitarVolumeSlider.setVisible(showGame || readyScreen);
+    const bool mixerVisible = showGame || readyScreen;
+    // In instrumental mode the single MP3 replaces the four stems: the stem
+    // channels are hidden, not left as dead controls. The four visible channels
+    // are LIVE GTR, MIDI GTR, INSTRUMENTAL, METRONOME.
+    const bool instrumentalMixer = usesInstrumentalMixer();
+    const bool stemChannelsVisible = mixerVisible && ! instrumentalMixer;
+    liveGuitarButton.setVisible(mixerVisible);
+    liveGuitarVolumeSlider.setVisible(mixerVisible);
     liveGuitarVolumeLabel.setVisible(false);
-    midiBackingButton.setVisible(showGame || readyScreen);
-    midiBackingVolumeSlider.setVisible(showGame || readyScreen);
+    midiBackingButton.setVisible(mixerVisible);
+    midiBackingVolumeSlider.setVisible(mixerVisible);
     midiBackingVolumeLabel.setVisible(false);
-    midiRhythmGuitarButton.setVisible(showGame || readyScreen);
-    midiRhythmGuitarVolumeSlider.setVisible(showGame || readyScreen);
+    midiRhythmGuitarButton.setVisible(stemChannelsVisible);
+    midiRhythmGuitarVolumeSlider.setVisible(stemChannelsVisible);
     midiRhythmGuitarVolumeLabel.setVisible(false);
-    midiBassButton.setVisible(showGame || readyScreen);
-    midiBassVolumeSlider.setVisible(showGame || readyScreen);
+    midiBassButton.setVisible(stemChannelsVisible);
+    midiBassVolumeSlider.setVisible(stemChannelsVisible);
     midiBassVolumeLabel.setVisible(false);
-    midiDrumsButton.setVisible(showGame || readyScreen);
-    midiDrumsVolumeSlider.setVisible(showGame || readyScreen);
+    midiDrumsButton.setVisible(stemChannelsVisible);
+    midiDrumsVolumeSlider.setVisible(stemChannelsVisible);
     midiDrumsVolumeLabel.setVisible(false);
-    midiPianoButton.setVisible(showGame || readyScreen);
-    midiPianoVolumeSlider.setVisible(showGame || readyScreen);
+    midiPianoButton.setVisible(stemChannelsVisible);
+    midiPianoVolumeSlider.setVisible(stemChannelsVisible);
     midiPianoVolumeLabel.setVisible(false);
-    metronomeMixerButton.setVisible(showGame || readyScreen);
-    metronomeMixerVolumeSlider.setVisible(showGame || readyScreen);
+    instrumentalMixerButton.setVisible(mixerVisible && instrumentalMixer);
+    instrumentalMixerVolumeSlider.setVisible(mixerVisible && instrumentalMixer);
+    instrumentalMixerVolumeLabel.setVisible(false);
+    metronomeMixerButton.setVisible(mixerVisible);
+    metronomeMixerVolumeSlider.setVisible(mixerVisible);
     metronomeMixerVolumeLabel.setVisible(false);
     distortionDriveSlider.setVisible(false);
     distortionToneSlider.setVisible(false);
@@ -2700,7 +2736,15 @@ void MainComponent::resized()
                 }
             }
             onlineCatalogStatusLabel.setBounds(contentX + 24, buttonY - 34,
-                                               leftW - 48, 20);
+                                               juce::jmax(120, leftW - 48
+                                                           - (adminPreviewButton.isVisible() ? 116 : 0)
+                                                           - 8), 20);
+            // The ADMIN toggle lives in the Songs section too, next to the
+            // catalogue status, so an administrator can actually find the draft
+            // preview without opening the Profile page.
+            if (adminPreviewButton.isVisible())
+                adminPreviewButton.setBounds(contentX + leftW - 24 - 108,
+                                             buttonY - 40, 108, 30);
             songDownloadProgressBar.setBounds(contentX + 24, buttonY - 12,
                                                leftW - 48, 8);
 
@@ -2915,7 +2959,9 @@ void MainComponent::resized()
             const int mixerX = 24;
             const int mixerW = width - 48;
             const int cellGap = 8;
-            const int cellW = (mixerW - 28 - cellGap * 6) / 7;
+            const bool instrumental = usesInstrumentalMixer();
+            const int channelCount = instrumental ? 4 : 7;
+            const int cellW = (mixerW - 28 - cellGap * (channelCount - 1)) / channelCount;
             const int channelTop = studioY + 30;
 
             auto placeChannel = [&](juce::TextButton& button, juce::Slider& slider,
@@ -2928,11 +2974,21 @@ void MainComponent::resized()
 
             placeChannel(liveGuitarButton, liveGuitarVolumeSlider, 0);
             placeChannel(midiBackingButton, midiBackingVolumeSlider, 1);
-            placeChannel(midiDrumsButton, midiDrumsVolumeSlider, 2);
-            placeChannel(midiBassButton, midiBassVolumeSlider, 3);
-            placeChannel(midiRhythmGuitarButton, midiRhythmGuitarVolumeSlider, 4);
-            placeChannel(midiPianoButton, midiPianoVolumeSlider, 5);
-            placeChannel(metronomeMixerButton, metronomeMixerVolumeSlider, 6);
+
+            if (instrumental)
+            {
+                // LIVE GTR, MIDI GTR, INSTRUMENTAL, METRONOME.
+                placeChannel(instrumentalMixerButton, instrumentalMixerVolumeSlider, 2);
+                placeChannel(metronomeMixerButton, metronomeMixerVolumeSlider, 3);
+            }
+            else
+            {
+                placeChannel(midiDrumsButton, midiDrumsVolumeSlider, 2);
+                placeChannel(midiBassButton, midiBassVolumeSlider, 3);
+                placeChannel(midiRhythmGuitarButton, midiRhythmGuitarVolumeSlider, 4);
+                placeChannel(midiPianoButton, midiPianoVolumeSlider, 5);
+                placeChannel(metronomeMixerButton, metronomeMixerVolumeSlider, 6);
+            }
         }
 
         if (isDuelStageActive())
@@ -2972,6 +3028,8 @@ void MainComponent::resized()
             &midiBassButton, &midiBassVolumeSlider, &midiBassVolumeLabel,
             &midiDrumsButton, &midiDrumsVolumeSlider, &midiDrumsVolumeLabel,
             &midiPianoButton, &midiPianoVolumeSlider, &midiPianoVolumeLabel,
+            &instrumentalMixerButton, &instrumentalMixerVolumeSlider,
+            &instrumentalMixerVolumeLabel,
             &metronomeMixerButton, &metronomeMixerVolumeSlider,
             &metronomeMixerVolumeLabel,
             &speed50Button, &speed75Button, &speed100Button, &speed120Button,
@@ -3139,7 +3197,9 @@ void MainComponent::resized()
         const int channelX = mixerX + 14;
         const int channelTop = studioY + 30;
         const int cellGap = 8;
-        const int cellW = (mixerW - 28 - cellGap * 6) / 7;
+        const bool instrumental = usesInstrumentalMixer();
+        const int channelCount = instrumental ? 4 : 7;
+        const int cellW = (mixerW - 28 - cellGap * (channelCount - 1)) / channelCount;
 
         auto layoutMixerChannel = [&](juce::TextButton& button, juce::Label& label,
                                       juce::Slider& slider, int column)
@@ -3155,16 +3215,28 @@ void MainComponent::resized()
                            liveGuitarVolumeSlider, 0);
         layoutMixerChannel(midiBackingButton, midiBackingVolumeLabel,
                            midiBackingVolumeSlider, 1);
-        layoutMixerChannel(midiDrumsButton, midiDrumsVolumeLabel,
-                           midiDrumsVolumeSlider, 2);
-        layoutMixerChannel(midiBassButton, midiBassVolumeLabel,
-                           midiBassVolumeSlider, 3);
-        layoutMixerChannel(midiRhythmGuitarButton, midiRhythmGuitarVolumeLabel,
-                           midiRhythmGuitarVolumeSlider, 4);
-        layoutMixerChannel(midiPianoButton, midiPianoVolumeLabel,
-                           midiPianoVolumeSlider, 5);
-        layoutMixerChannel(metronomeMixerButton, metronomeMixerVolumeLabel,
-                           metronomeMixerVolumeSlider, 6);
+
+        if (instrumental)
+        {
+            // Four channels: LIVE GTR, MIDI GTR, INSTRUMENTAL, METRONOME.
+            layoutMixerChannel(instrumentalMixerButton, instrumentalMixerVolumeLabel,
+                               instrumentalMixerVolumeSlider, 2);
+            layoutMixerChannel(metronomeMixerButton, metronomeMixerVolumeLabel,
+                               metronomeMixerVolumeSlider, 3);
+        }
+        else
+        {
+            layoutMixerChannel(midiDrumsButton, midiDrumsVolumeLabel,
+                               midiDrumsVolumeSlider, 2);
+            layoutMixerChannel(midiBassButton, midiBassVolumeLabel,
+                               midiBassVolumeSlider, 3);
+            layoutMixerChannel(midiRhythmGuitarButton, midiRhythmGuitarVolumeLabel,
+                               midiRhythmGuitarVolumeSlider, 4);
+            layoutMixerChannel(midiPianoButton, midiPianoVolumeLabel,
+                               midiPianoVolumeSlider, 5);
+            layoutMixerChannel(metronomeMixerButton, metronomeMixerVolumeLabel,
+                               metronomeMixerVolumeSlider, 6);
+        }
     }
 
     // Notifications: the corner stack floats above every section; the history
@@ -8077,6 +8149,13 @@ void MainComponent::initialiseUi()
                         metronomeMixerVolume, "METRONOME", 0.70f, 1.0,
                         "MetronomeEnabled");
     metronomeMixerVolumeSlider.setTooltip("Metronome click volume");
+    // Single full-mix MP3 channel of an ``instrumental`` song. Only visible in
+    // that mode; it replaces the four stem channels in the mixer layout.
+    setupBackingChannel(instrumentalMixerButton, instrumentalMixerVolumeSlider,
+                        instrumentalMixerVolumeLabel, instrumentalMixerEnabled,
+                        instrumentalMixerVolume, "INSTRUMENTAL", 0.70f, 1.0,
+                        "InstrumentalMixerEnabled");
+    instrumentalMixerVolumeSlider.setTooltip("Instrumental backing track volume");
 
     distortionButton.onClick = [this]
     {

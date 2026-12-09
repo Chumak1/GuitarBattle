@@ -40,6 +40,7 @@ from app.models.song import Song
 from app.models.user import User
 from app.services import duel_rules, duel_service
 from app.services.passwords import hash_password, verify_password
+from app.services.song_access import song_is_visible
 from app.services.voice_relay import voice_relay
 
 logger = logging.getLogger(__name__)
@@ -123,13 +124,19 @@ def _require_host(lobby: DuelLobby, user: User) -> None:
         )
 
 
-def _published_song(db: Session, song_id: UUID) -> Song:
+def _published_song(db: Session, song_id: UUID, user: User | None = None) -> Song:
     song = db.scalar(
         select(Song).where(Song.id == song_id, Song.archived_at.is_(None))
     )
     if song is None:
         raise duel_service.DuelError(404, "song_not_found", "Song not found")
     if not song.is_published:
+        raise duel_service.DuelError(
+            422, "song_not_published", "Song is not published"
+        )
+    # A published *test* song is not public: only a listed tester (or an
+    # administrator) may pick it, so a duel cannot advertise it to others.
+    if user is not None and not song_is_visible(db, song, user):
         raise duel_service.DuelError(
             422, "song_not_published", "Song is not published"
         )
@@ -407,7 +414,7 @@ def select_song(
             409, "lobby_not_waiting", "The song can only be changed while waiting"
         )
 
-    song = _published_song(db, song_id)
+    song = _published_song(db, song_id, user)
     # A confirmation round belongs to the song the players saw; picking another
     # song restarts it.
     if lobby.song_id != song.id:

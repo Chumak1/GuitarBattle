@@ -34,6 +34,7 @@ from app.schemas.progression import (
 )
 from app.services import progression
 from app.services.achievement_catalog import catalog_rows
+from app.services.song_access import song_is_public
 
 router = APIRouter(tags=["progression"])
 
@@ -293,10 +294,11 @@ def daily_today(
     db.commit()
 
     song = db.get(Song, challenge.song_id)
-    if song is None or song.archived_at is not None:
-        # The song of a frozen day was archived afterwards. Its history (and the
-        # results already submitted) stay in the database, but the assets are no
-        # longer public, so today's card reports "no daily challenge".
+    if song is None or song.archived_at is not None or not song_is_public(db, song):
+        # The song of a frozen day was archived (or restricted to testers)
+        # afterwards. Its history (and the results already submitted) stay in
+        # the database, but the assets are no longer public, so today's card
+        # reports "no daily challenge".
         return DailyTodayResponse(
             date=today,
             weekday=weekday,

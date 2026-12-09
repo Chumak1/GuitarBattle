@@ -2051,10 +2051,51 @@
                 </select>
                 <div class="form-hint">Сцена не зависит от персонажа: можно выбрать любой фон.</div>
               </div>
+              <div class="col-12 col-md-4">
+                <label for="songAudioMode" class="form-label">Аудио песни</label>
+                <select id="songAudioMode" class="form-select">
+                  <option value="stems">Стемы: барабаны, бас, гитара, другое</option>
+                  <option value="instrumental">Инструментал: один MP3 (всё вместе)</option>
+                </select>
+                <div class="form-hint">
+                  Выбирается вручную. «Стемы» требуют четыре MP3, «Инструментал» — один
+                  MP3, в котором уже сведены все инструменты.
+                </div>
+              </div>
               <div class="col-12">
                 <label for="songDescription" class="form-label">Описание</label>
                 <textarea id="songDescription" class="form-control" rows="3" maxlength="10000"
                           placeholder="Коротко о песне, уровне и особенностях"></textarea>
+              </div>
+            </div>
+            <div id="songAccessSection" class="mt-4" hidden>
+              <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+                <h3 class="h6 mb-0">Пользователи с доступом</h3>
+                <span id="songEditStatus" class="badge-soft badge-draft">Черновик</span>
+                <span id="songAccessServerCount" class="badge-soft badge-empty">Доступ: 0</span>
+              </div>
+              <div class="row g-2 align-items-end mb-2">
+                <div class="col-12 col-lg-8">
+                  <label class="form-label" for="songAccessSearch">Найти игрока</label>
+                  <input id="songAccessSearch" class="form-control" type="search" minlength="2"
+                         placeholder="Логин или имя" autocomplete="off">
+                  <div class="form-hint">
+                    Тестовая песня видна только перечисленным игрокам и администраторам.
+                    Пустой список — после публикации песня доступна всем. Изменения применяются сразу.
+                  </div>
+                </div>
+                <div class="col-12 col-lg-4 d-flex justify-content-lg-end">
+                  <span id="songAccessSelectedCount" class="badge-soft badge-empty">Выбрано: 0</span>
+                </div>
+              </div>
+              <div id="songAccessResults" class="d-flex flex-column gap-2 mb-2"></div>
+              <ul id="songAccessList" class="list-unstyled d-flex flex-column gap-2 mb-2"></ul>
+              <p id="songAccessEmpty" class="form-hint mb-0">
+                Список пуст — после публикации песня доступна всем игрокам.
+              </p>
+              <div class="form-hint">
+                Черновик не виден никому, кроме администраторов. Список доступа действует только
+                для опубликованной песни.
               </div>
             </div>
             <p class="form-hint mb-0 mt-3">
@@ -2241,7 +2282,7 @@
   </noscript>
 
   <script src="./vendor/bootstrap.bundle.min.js"></script>
-  <script src="./admin.js?v=20261115-1"></script>
+  <script src="./admin.js?v=20261210-2"></script>
   <script src="/app/i18n.js"></script>
   <script src="/app/landing-i18n.js"></script>
   <script src="./admin-statistics.js?v=20261122-1"></script>

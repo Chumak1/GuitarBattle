@@ -33,6 +33,7 @@ from app.models.duel import DuelMatch, DuelParticipant
 from app.models.song import Song
 from app.services.campaigns import campaign_query, public_stage_count
 from app.services.duel_service import _latest_rating_subquery
+from app.services.song_access import public_song_clause, test_song_ids
 
 #: Quality points per resolved note. Kept in sync with
 #: :func:`app.services.duel_rules.accuracy_factor` and the player leaderboard.
@@ -49,15 +50,16 @@ ONLINE_MATCH_FILTERS = (
     DuelParticipant.is_bot.is_(False),
 )
 
-#: Published stages of a campaign: a stage whose song is archived or unpublished
-#: is not playable, so it never counts towards cleared stages.
+#: Published stages of a campaign: a stage whose song is archived, unpublished
+#: or a tester-only *test* song is not playable publicly, so it never counts
+#: towards cleared stages.
 _PUBLISHED_STAGE_COUNTS = (
     select(
         CampaignSong.campaign_id.label("campaign_id"),
         func.count(CampaignSong.id).label("stage_count"),
     )
     .join(Song, Song.id == CampaignSong.song_id)
-    .where(Song.is_published.is_(True))
+    .where(public_song_clause())
     .group_by(CampaignSong.campaign_id)
     .subquery()
 )
@@ -171,11 +173,12 @@ def battle_stats(db: Session, *, user_id: UUID) -> dict:
     towers: list[dict] = []
     towers_completed = 0
     stages_cleared = 0
+    hidden = test_song_ids(db)
     for row in progress_rows:
         campaign = campaigns.get(row.campaign_id)
         if campaign is None:  # progress cascades with its campaign; defensive
             continue
-        stage_count = public_stage_count(campaign)
+        stage_count = public_stage_count(campaign, hidden)
         best_stage = int(row.best_stage or 0)
         if stage_count > 0:
             best_stage = min(best_stage, stage_count)
