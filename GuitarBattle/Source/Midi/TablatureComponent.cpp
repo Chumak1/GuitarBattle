@@ -431,7 +431,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     // Guitar Hero-style flash.
     const auto fill = flash > 0.001f
         ? colour.interpolatedWith(juce::Colours::white, 0.95f * flash)
-        : (isPast ? colour.withAlpha(0.25f) : colour);
+        : (isPast ? colour.withAlpha(0.45f) : colour);
 
     g.setColour(fill);
     g.fillRoundedRectangle(body, noteRadius);
@@ -507,7 +507,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
               static_cast<int>(fretGlyphs.size()) - 1,
               note.fret))];
 
-    if (! glyph.isValid())
+    if (! isPast && ! glyph.isValid())
     {
         const int glyphSize = juce::jmax(1, juce::roundToInt(noteRadius * 2.0f));
         glyph = juce::Image(juce::Image::ARGB, glyphSize, glyphSize, true);
@@ -523,9 +523,23 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                juce::Justification::centred, false);
     }
 
-    g.drawImageAt(glyph,
-                  juce::roundToInt(x - noteRadius),
-                  juce::roundToInt(y - noteRadius));
+    if (isPast)
+    {
+        // A past note's fill is translucent, so a dark cached glyph would be
+        // invisible. Draw it directly in the text colour instead.
+        g.setColour(note.isMuted ? UiColors::muted.withAlpha(0.55f)
+                                 : UiColors::text.withAlpha(0.58f));
+        g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
+        g.drawText(note.isMuted ? juce::String("X")
+                                : juce::String(note.fret),
+                   body, juce::Justification::centred, false);
+    }
+    else
+    {
+        g.drawImageAt(glyph,
+                      juce::roundToInt(x - noteRadius),
+                      juce::roundToInt(y - noteRadius));
+    }
 
     // Combined effects: compact Guitar Pro-style badges above the note. The
     // primary H/P letter stays closest to the head; effects sit on the line
@@ -786,13 +800,15 @@ void TablatureComponent::paint(juce::Graphics& g)
     const float gapCountF = static_cast<float>(gapCount);
 
     // Fewer strings need the old, readable sizes: a four-string bass tab was
-    // unreadable at the compact six-string spacing. Six and more strings stay
-    // compact so dense guitar runs do not overlap.
+    // unreadable at the compact six-string spacing. Six- and seven-string
+    // guitars get a middle ground: clearly larger than the dense eight-string
+    // layout, but still tight enough for fast runs.
     const bool fourString = stringCount <= 4;
+    const bool sixOrSeven = stringCount == 6 || stringCount == 7;
 
     layoutStringSpacing = juce::jlimit(
-        fourString ? 28.0f : (stringCount > 6 ? 11.0f : 13.0f),
-        fourString ? 56.0f : 30.0f,
+        fourString ? 28.0f : (sixOrSeven ? 15.0f : 11.0f),
+        fourString ? 56.0f : (sixOrSeven ? 40.0f : 30.0f),
         available / gapCountF);
 
     const float staffHeight = layoutStringSpacing * gapCountF;
@@ -830,7 +846,9 @@ void TablatureComponent::paint(juce::Graphics& g)
     // compact; duration is shown by a capped capsule plus a thin tail.
     const float noteRadius = fourString
         ? juce::jlimit(12.0f, 22.0f, layoutStringSpacing * 0.40f)
-        : juce::jlimit(6.0f, 10.0f, layoutStringSpacing * 0.30f);
+        : (sixOrSeven
+            ? juce::jlimit(9.0f, 15.0f, layoutStringSpacing * 0.38f)
+            : juce::jlimit(6.0f, 10.0f, layoutStringSpacing * 0.30f));
 
     g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
 
