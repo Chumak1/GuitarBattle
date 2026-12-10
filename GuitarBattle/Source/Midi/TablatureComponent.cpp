@@ -60,23 +60,54 @@ void TablatureComponent::flashNote(int noteIndex)
     if (noteIndex < 0)
         return;
 
-    constexpr double flashDurationMs = 320.0;
     const double now = juce::Time::getMillisecondCounterHiRes();
 
-    // Keep the list tiny: a chord adds a few entries, fast charts churn them.
+    // A record is kept for the whole written sustain, not only for the 320 ms
+    // burst: paint() needs it to tell a held note from a released one. The
+    // resolved result lingers briefly, then the record is pruned.
     hitFlashes.erase(
         std::remove_if(hitFlashes.begin(), hitFlashes.end(),
-                       [now, flashDurationMs](const HitFlash& flash)
+                       [now](const HitFlash& flash)
                        {
-                           return now - flash.startMs > flashDurationMs;
+                           if (flash.resolvedMs > 0.0)
+                               return now - flash.resolvedMs > 700.0;
+
+                           return now - flash.startMs > 8000.0;
                        }),
         hitFlashes.end());
 
-    if (hitFlashes.size() >= 16)
+    if (hitFlashes.size() >= 32)
         hitFlashes.erase(hitFlashes.begin());
 
-    hitFlashes.push_back({ noteIndex, now });
+    HitFlash flash;
+    flash.noteIndex = noteIndex;
+    flash.startMs = now;
+    flash.lastGoodMs = now;
+
+    if (noteIndex < static_cast<int>(notes.size()))
+    {
+        const auto& note = notes[static_cast<size_t>(noteIndex)];
+        flash.startBeat = note.startBeat;
+        flash.endBeat = note.startBeat
+            + juce::jmax(0.0, note.durationBeats);
+    }
+
+    hitFlashes.push_back(flash);
     repaint();
+}
+
+void TablatureComponent::setLivePitch(int midiNote)
+{
+    const int clamped = (midiNote >= 0 && midiNote <= 127) ? midiNote : -1;
+
+    if (clamped != liveMidiNote)
+    {
+        liveMidiNote = clamped;
+        // The sustain indicator is the only thing that follows the pitch, so
+        // a change only needs a repaint while a hit record is alive.
+        if (! hitFlashes.empty())
+            repaint();
+    }
 }
 
 float TablatureComponent::flashIntensityFor(int noteIndex, double nowMs) const
@@ -391,11 +422,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     const double distance = note.startBeat - playheadBeat;
 
-    // A note remains active for its full written duration. The previous narrow
-    // +/- 0.20 beat test made the highlight flash briefly and disappear while
-    // the player was still holding a note.
-    const bool isCurrent = distance <= 0.05
-        && distance > -juce::jmax(0.20, note.durationBeats);
+    // A note is past once its written duration is over. The previous narrow
+    // +/- 0.20 beat test dimmed the head while the player was still holding it.
     const bool isPast = distance <= -juce::jmax(0.20, note.durationBeats);
 
     // Duration capsule exactly like the admin editor: the head spans the
@@ -409,37 +437,102 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
                                       capsuleWidth, noteRadius * 2.0f);
 
-    // Guitar-Hero-style flash for a resolved hit: the whole head fills with
-    // gold and white, and a blurred gold halo sells the glow. Only the single
-    // current note gets the softer gold halo before it is hit.
+    // White burst on the attack, then the written sustain: the record for this
+    // note tells whether the player is still holding the pitch, dropped it, or
+    // already finished the note.
     const float flash = flashIntensityFor(noteIndex, nowMs);
+
+    const HitFlash* flashRecord = nullptr;
+
+    for (const auto& record : hitFlashes)
+    {
+        if (record.noteIndex == noteIndex)
+        {
+            flashRecord = &record;
+            break;
+        }
+    }
+
+    const bool judgeSustain = flashRecord != nullptr
+        && flashRecord->endBeat - flashRecord->startBeat >= 0.30
+        && ! note.isSlide() && ! note.hasBend() && ! note.isMuted;
+
+    const bool holding = judgeSustain
+        && ! flashRecord->broken
+        && playheadBeat > flashRecord->startBeat
+        && playheadBeat < flashRecord->endBeat;
+
+    const bool holdBroken = judgeSustain && flashRecord->broken;
+
+    const bool resultVisible = judgeSustain
+        && flashRecord->resolvedMs > 0.0
+        && nowMs - flashRecord->resolvedMs < 700.0;
+
+    const bool resultFailed = resultVisible && flashRecord->broken;
+    const bool whiteBurn = flash > 0.001f || holding
+        || (resultVisible && ! resultFailed);
+
+    // The gold ring marks only the single current/next note, at its own time.
+    // The previous distance window caught several upcoming notes at once, so
+    // most of the chart looked highlighted before the playhead reached it.
+    const bool isTarget = ! note.isMuted
+        && targetStartBeat >= 0.0
+        && std::abs(note.startBeat - targetStartBeat) < 1.0e-4;
 
     juce::Path bodyPath;
     bodyPath.addRoundedRectangle(body, noteRadius);
 
-    if (isCurrent || flash > 0.001f)
+    if (isTarget || whiteBurn || holdBroken || resultFailed)
     {
-        const float glowAlpha = flash > 0.001f ? 0.95f * flash : 0.55f;
-        const int glowRadius = juce::roundToInt(flash > 0.001f ? 18.0f : 10.0f);
+        const auto glowColour = (holdBroken || resultFailed)
+            ? UiColors::red
+            : (whiteBurn ? juce::Colours::white : UiColors::accent);
+        const float glowAlpha = flash > 0.001f ? 0.90f * flash
+            : (whiteBurn ? 0.72f : 0.45f);
+        const int glowRadius = juce::roundToInt(
+            flash > 0.001f ? 18.0f : 12.0f);
 
-        juce::DropShadow glow(UiColors::accent.withAlpha(glowAlpha),
+        juce::DropShadow glow(glowColour.withAlpha(glowAlpha),
                               glowRadius, { 0, 0 });
         glow.drawForPath(g, bodyPath);
     }
 
-    // Finger colour, kept dark enough for the white fret digit (the editor's
-    // note head is dark with white text; the hue now carries the finger).
-    // Past notes keep the same opaque fill at a lower brightness, so the digit
-    // colour never has to change between current and past notes.
-    const auto fill = flash > 0.001f
-        ? colour.withMultipliedBrightness(0.72f)
-              .interpolatedWith(UiColors::accent, 0.55f * flash)
-              .interpolatedWith(juce::Colours::white, 0.55f * flash)
-        : (isPast ? colour.withMultipliedBrightness(0.42f)
-                  : colour.withMultipliedBrightness(0.72f));
+    // The head is light enough for the black fret digit everywhere. A resolved
+    // attack burns white; a held note stays white for its whole duration; a
+    // released one turns red, so "дотянул / не дотянул" is obvious.
+    auto fill = isPast ? colour.withMultipliedSaturation(0.45f) : colour;
+
+    if (flash > 0.001f)
+        fill = fill.interpolatedWith(juce::Colours::white,
+                                     0.55f + 0.40f * flash);
+    else if (holding || (resultVisible && ! resultFailed))
+        fill = fill.interpolatedWith(juce::Colours::white, 0.85f);
 
     g.setColour(fill);
     g.fillRoundedRectangle(body, noteRadius);
+
+    // A broken sustain shows how far it lasted: white up to the release, red
+    // over the part of the written duration the player did not hold.
+    if (holdBroken || resultFailed)
+    {
+        const double breakBeat = flashRecord->brokenBeat;
+        const float breakX = x - noteRadius + juce::jlimit(
+            0.0f, capsuleWidth,
+            static_cast<float>((breakBeat - note.startBeat) * pixelsPerBeat));
+
+        g.setColour(juce::Colours::white.withAlpha(0.88f));
+        g.fillRoundedRectangle(body, noteRadius);
+
+        if (breakX < body.getRight())
+        {
+            g.saveState();
+            g.reduceClipRegion(bodyPath);
+            g.setColour(UiColors::red.withAlpha(0.90f));
+            g.fillRect(breakX, body.getY(),
+                       body.getRight() - breakX, body.getHeight());
+            g.restoreState();
+        }
+    }
 
     // A dead note gets the editor's neutral dark disc instead of the
     // finger-coloured one: the gray X on top stays readable at every radius.
@@ -449,21 +542,20 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.fillRoundedRectangle(body, noteRadius);
     }
 
-    // The editor's 1 px light outline, brightened by a resolved hit.
+    // The editor's 1 px light outline; white while the note is burning and red
+    // once the hold was lost.
     g.setColour(note.isMuted ? UiColors::muted.withAlpha(0.9f)
-                             : juce::Colours::white.withAlpha(
-                                   0.42f + 0.50f * flash));
+                             : ((holdBroken || resultFailed)
+                                    ? UiColors::red
+                                    : juce::Colours::white.withAlpha(
+                                          whiteBurn
+                                              ? 0.95f
+                                              : 0.42f + 0.50f * flash)));
     g.drawRoundedRectangle(body, noteRadius, 1.0f);
-
-    // The gold ring marks only the single current/next note, at its own time.
-    // The previous distance window caught several upcoming notes at once, so
-    // most of the chart looked highlighted before the playhead reached it.
-    const bool isTarget = ! note.isMuted
-        && targetStartBeat >= 0.0
-        && std::abs(note.startBeat - targetStartBeat) < 1.0e-4;
 
     if (isTarget)
     {
+        // Until the note is hit the ring is gold; the hit itself is white.
         g.setColour(UiColors::accent);
         g.drawRoundedRectangle(body.expanded(3.0f), noteRadius + 3.0f, 2.5f);
     }
@@ -504,9 +596,10 @@ void TablatureComponent::drawNote(juce::Graphics& g,
               static_cast<int>(fretGlyphs.size()) - 1,
               note.fret))];
 
-    // As in the editor: a white 13 px digit centred on the note start, so the
-    // number stays at the attack even when the duration capsule is long, and
-    // it reads the same on current and past notes.
+    // As in the editor: a 13 px digit centred on the note start, so the number
+    // stays at the attack even when the duration capsule is long. Every fret
+    // number is black on the light head, whether current, past, burning white
+    // or dropped red; the dead-note X stays gray.
     const juce::Rectangle<float> glyphBox(x - noteRadius, y - noteRadius,
                                           noteRadius * 2.0f, noteRadius * 2.0f);
 
@@ -515,10 +608,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         const int glyphSize = juce::jmax(1, juce::roundToInt(noteRadius * 2.0f));
         glyph = juce::Image(juce::Image::ARGB, glyphSize, glyphSize, true);
         juce::Graphics glyphGraphics(glyph);
-        // Every dead-note X is gray; ordinary fret digits are white on the
-        // tinted finger-coloured head.
         glyphGraphics.setColour(note.isMuted ? UiColors::muted
-                                             : juce::Colours::white);
+                                             : UiColors::background);
         glyphGraphics.setFont(GameUi::heading(
             juce::jmax(10.0f, noteRadius * 1.18f)));
         glyphGraphics.drawText(note.isMuted ? juce::String("X")
@@ -527,23 +618,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                juce::Justification::centred, false);
     }
 
-    if (isPast)
-    {
-        // The cached glyph is opaque; draw it at the dimmed alpha instead of
-        // switching to a different text colour (the fill is opaque, so a gray
-        // digit is still readable).
-        g.setOpacity(0.62f);
-        g.drawImageAt(glyph,
-                      juce::roundToInt(glyphBox.getX()),
-                      juce::roundToInt(glyphBox.getY()));
-        g.setOpacity(1.0f);
-    }
-    else
-    {
-        g.drawImageAt(glyph,
-                      juce::roundToInt(glyphBox.getX()),
-                      juce::roundToInt(glyphBox.getY()));
-    }
+    g.drawImageAt(glyph,
+                  juce::roundToInt(glyphBox.getX()),
+                  juce::roundToInt(glyphBox.getY()));
 
     // Effects exactly as the admin editor draws them: one row per Guitar Pro
     // position, several labels in a row side by side and centred on the note,
@@ -1144,18 +1221,77 @@ void TablatureComponent::paint(juce::Graphics& g)
 
 void TablatureComponent::timerCallback()
 {
-    // Hit flashes fade over ~320 ms even when the playhead is stopped (a miss
-    // never adds one). Without active flashes nothing extra is repainted.
+    // Hit records cover the attack burst and the whole sustain. While the
+    // playhead is inside a note the tablature compares the live pitch with the
+    // note it belongs to: a matching pitch keeps the note white, a dropped one
+    // turns it red, so it is visible whether the note was held to the end.
     if (! hitFlashes.empty())
     {
         const double now = juce::Time::getMillisecondCounterHiRes();
+
+        for (auto& flash : hitFlashes)
+        {
+            if (flash.resolvedMs > 0.0)
+                continue;
+
+            const double length = flash.endBeat - flash.startBeat;
+            const bool sustained = length >= 0.30
+                && flash.noteIndex >= 0
+                && flash.noteIndex < static_cast<int>(notes.size());
+
+            if (! sustained)
+            {
+                // A staccato note has no sustain to judge: the white burst is
+                // the whole result.
+                if (now - flash.startMs > 400.0)
+                    flash.resolvedMs = now;
+
+                continue;
+            }
+
+            const auto& note = notes[static_cast<size_t>(flash.noteIndex)];
+
+            // Slides and bends change pitch on purpose, so the detector cannot
+            // hold a single MIDI note for them.
+            if (note.isSlide() || note.hasBend())
+                continue;
+
+            if (playheadBeat > flash.startBeat && playheadBeat < flash.endBeat)
+            {
+                if (! flash.broken)
+                {
+                    if (liveMidiNote == note.midiNote)
+                    {
+                        flash.held = true;
+                        flash.lastGoodMs = now;
+                    }
+                    else if (now - flash.lastGoodMs > 220.0)
+                    {
+                        // A short dropout (attack noise, a vibrato wobble) is
+                        // tolerated; a real release is not. The break point is
+                        // kept so the tablature can show how much was held.
+                        flash.broken = true;
+                        flash.brokenBeat = playheadBeat;
+                    }
+                }
+            }
+            else if (playheadBeat >= flash.endBeat)
+            {
+                flash.resolvedMs = now;
+            }
+        }
+
         hitFlashes.erase(
             std::remove_if(hitFlashes.begin(), hitFlashes.end(),
                            [now](const HitFlash& flash)
                            {
-                               return now - flash.startMs > 320.0;
+                               if (flash.resolvedMs > 0.0)
+                                   return now - flash.resolvedMs > 700.0;
+
+                               return now - flash.startMs > 8000.0;
                            }),
             hitFlashes.end());
+
         repaint();
     }
 

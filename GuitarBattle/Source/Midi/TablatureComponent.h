@@ -45,6 +45,11 @@ public:
         the actual UI work is posted to the message thread by MainComponent. */
     void flashNote(int noteIndex);
 
+    /** Live detected pitch as a MIDI note, or -1 when the input is silent.
+        The tablature compares it with the note under the playhead to show
+        whether a sustained note is still being held. Message thread only. */
+    void setLivePitch(int midiNote);
+
     void setBpm(double newBpm);
 
     void paint(juce::Graphics& g) override;
@@ -155,14 +160,32 @@ private:
 
     void timerCallback() override;
 
-    //: Recent hits, keyed by chart note index. UI thread only.
+    //: A resolved attack, keyed by chart note index. It covers the 320 ms
+    //: white burst and then the whole written sustain, so paint() can show
+    //: whether the player is still holding the note. UI thread only.
     struct HitFlash
     {
         int noteIndex = -1;
         double startMs = 0.0;
+        double startBeat = 0.0;
+        double endBeat = 0.0;
+        //: The live pitch matched at least once after the attack.
+        bool held = false;
+        //: The pitch dropped out during the sustain.
+        bool broken = false;
+        //: Playhead position where the hold broke (for the red remainder).
+        double brokenBeat = 0.0;
+        //: Last time the live pitch matched (used for the release grace).
+        double lastGoodMs = 0.0;
+        //: When the note ended; 0 while it is still sounding.
+        double resolvedMs = 0.0;
     };
     std::vector<HitFlash> hitFlashes;
     float flashIntensityFor(int noteIndex, double nowMs) const;
+
+    //: Live detected pitch (MIDI note) or -1. Written by the MainComponent
+    //: timer, read in paint(); both run on the message thread.
+    int liveMidiNote = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(
         TablatureComponent)

@@ -300,6 +300,18 @@ void MainComponent::timerCallback()
     // smoothing / peak hold. Message thread only.
     updateInputMonitor();
 
+    // Sustain indicator: the tablature compares the live detected note with
+    // the note under the playhead, so a held note burns white and a released
+    // one turns red. Same values the input monitor above already reads.
+    {
+        const bool noteActive = noteOn.load(std::memory_order_relaxed)
+            && lastPitch > minDetectedPitchHz
+            && lastPitch <= maxDetectedPitchHz;
+
+        tablatureComponent.setLivePitch(
+            noteActive ? pitchDetector.frequencyToMidi(lastPitch) : -1);
+    }
+
     // A build found by the launch check is offered only on the main screen:
     // never over the sign-in card, a song, or another modal dialog.
     if (updatePromptPending

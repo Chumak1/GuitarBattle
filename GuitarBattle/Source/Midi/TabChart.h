@@ -198,6 +198,18 @@ namespace TabChart
                 // note and the destination must arrive later.
                 note.bendReachBeats = juce::jmax (0.05, note.durationBeats);
             }
+            else if (target >= 0)
+            {
+                // A "slide" whose destination is the same fret of the same
+                // string moves nowhere. An over-eager import can produce these
+                // from the next repeated note; drawing them would add a slide
+                // glyph Guitar Pro does not show, so the note stays plain.
+                note.technique = TabTechnique::none;
+                note.slideTargetFret = -1;
+                note.slideTargetMidi = -1;
+                note.bendSemitones = 0.0;
+                note.bendReachBeats = 0.0;
+            }
             else
             {
                 note.slideTargetFret = -1;
