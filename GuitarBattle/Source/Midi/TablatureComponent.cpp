@@ -680,36 +680,40 @@ void TablatureComponent::paint(juce::Graphics& g)
             const float y = layoutFirstStringY + displayRow * layoutStringSpacing;
             drawNote(g, *it, x, y, noteRadius);
 
-            // Slide: the line connects the two note heads only when the next
-            // chart note is the destination on the same string; otherwise the
-            // short slash variant is drawn by drawSlide().
+            // Slide: the line connects the two note heads only when the chart
+            // stores a destination fret and the next note on the same string is
+            // that destination. An open-ended slide keeps the short slash drawn
+            // by drawSlide(); connecting it to an arbitrary next note would
+            // wrongly turn it into a two-note slide.
             if (it->isSlide())
             {
                 const TabNote* destination = nullptr;
                 float destinationX = x;
                 float destinationY = y;
 
-                for (auto next = it + 1; next != notes.end(); ++next)
+                if (it->slideTargetFret >= 0)
                 {
-                    if (next->startBeat - it->startBeat > 8.0)
+                    for (auto next = it + 1; next != notes.end(); ++next)
+                    {
+                        if (next->startBeat - it->startBeat > 8.0)
+                            break;
+
+                        if (next->stringIndex != it->stringIndex)
+                            continue;
+
+                        if (next->fret != it->slideTargetFret)
+                            continue;
+
+                        destination = &(*next);
+                        destinationX = playheadX
+                            + static_cast<float>((next->startBeat - playheadBeat)
+                                                 * pixelsPerBeat);
+                        destinationY = layoutFirstStringY
+                            + static_cast<float>(stringCount - 1
+                                - juce::jlimit(0, stringCount - 1, next->stringIndex))
+                                * layoutStringSpacing;
                         break;
-
-                    if (next->stringIndex != it->stringIndex)
-                        continue;
-
-                    if (it->slideTargetFret >= 0
-                        && next->fret != it->slideTargetFret)
-                        continue;
-
-                    destination = &(*next);
-                    destinationX = playheadX
-                        + static_cast<float>((next->startBeat - playheadBeat)
-                                             * pixelsPerBeat);
-                    destinationY = layoutFirstStringY
-                        + static_cast<float>(stringCount - 1
-                            - juce::jlimit(0, stringCount - 1, next->stringIndex))
-                            * layoutStringSpacing;
-                    break;
+                    }
                 }
 
                 drawSlide(g, *it, x, y, noteRadius,
