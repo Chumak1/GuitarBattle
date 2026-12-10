@@ -995,11 +995,24 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartOffsetInstrumental = chart.audioOffsets.instrumental;
                 chartOffsetsLoaded = true;
 
-                // A MIDI-seeded chart has no written string (the server puts
-                // every note on string 0), so the pitch must choose the string;
-                // only a Guitar Pro chart keeps its written positions.
+                // A MIDI-seeded chart keeps the positions the server seeded
+                // (hand-position optimiser); only an unrepaired old chart,
+                // where every note still sits on string 0, is re-fingered by
+                // pitch so the whole song does not collapse onto one string.
+                const int highStringSlot = 5;
+                bool allOnHighString = ! parsedNotes.empty();
+
+                for (const auto& fitted : parsedNotes)
+                {
+                    if (fitted.stringIndex != highStringSlot)
+                    {
+                        allOnHighString = false;
+                        break;
+                    }
+                }
+
                 const bool preserveWrittenPositions =
-                    ! chart.source.equalsIgnoreCase("midi");
+                    ! (chart.source.equalsIgnoreCase("midi") && allOnHighString);
 
                 MidiParser::fitChartToTuning(parsedNotes, currentTuning,
                                              preserveWrittenPositions);
