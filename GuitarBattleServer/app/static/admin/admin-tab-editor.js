@@ -32,12 +32,18 @@
   const MIN_BEATS = 32;
 
   const TECHNIQUES = [
-    { id: "none", label: "NONE", title: "Обычная нота" },
-    { id: "hammer_on", label: "H", title: "Hammer-on (H над целевой нотой)" },
-    { id: "pull_off", label: "P", title: "Pull-off (P над целевой нотой)" },
-    { id: "slide_up", label: "SLIDE /", title: "Слайд вверх" },
-    { id: "slide_down", label: "SLIDE \\", title: "Слайд вниз" },
-    { id: "dead", label: "X", title: "Dead note: X, не участвует в скоринге" },
+    { id: "none", label: "NONE", name: "Обычная нота",
+      description: "обычная нота, извлекается щипком или медиатором." },
+    { id: "hammer_on", label: "H", name: "Hammer-on",
+      description: "нота извлекается ударом пальца без повторного щипка." },
+    { id: "pull_off", label: "P", name: "Pull-off",
+      description: "нота снимается пальцем, без щипка." },
+    { id: "slide_up", label: "SLIDE /", name: "Слайд вверх",
+      description: "скольжение по струне вверх до целевого лада." },
+    { id: "slide_down", label: "SLIDE \\", name: "Слайд вниз",
+      description: "скольжение по струне вниз до целевого лада." },
+    { id: "dead", label: "X", name: "Dead note",
+      description: "глухая нота (X), перкуссионный звук без высоты; вне скоринга." },
   ];
 
   const DURATIONS = [
@@ -51,20 +57,34 @@
 
   //: Combined Guitar Pro effects the editor can toggle on a note.
   const EFFECTS = [
-    { id: "vibrato", label: "~", title: "Vibrato" },
-    { id: "palm_mute", label: "P.M.", title: "Palm mute" },
-    { id: "let_ring", label: "L.R.", title: "Let ring" },
-    { id: "staccato", label: ".", title: "Staccato" },
-    { id: "accent", label: ">", title: "Accent" },
-    { id: "heavy_accent", label: ">>", title: "Heavy accent" },
-    { id: "ghost", label: "(g)", title: "Ghost note" },
-    { id: "harmonic_natural", label: "<>", title: "Natural harmonic" },
-    { id: "harmonic_artificial", label: "H<>", title: "Artificial harmonic" },
-    { id: "harmonic_pinch", label: "P.H.", title: "Pinch harmonic" },
-    { id: "tapping", label: "T", title: "Tapping" },
-    { id: "trill", label: "tr~~", title: "Trill" },
-    { id: "tremolo", label: "///", title: "Tremolo picking" },
-    { id: "grace", label: "gr", title: "Grace note" },
+    { id: "vibrato", label: "~", name: "Vibrato",
+      description: "периодическое колебание высоты тона." },
+    { id: "palm_mute", label: "P.M.", name: "Palm mute",
+      description: "приглушение струн ладонью, короткий глухой звук." },
+    { id: "let_ring", label: "L.R.", name: "Let ring",
+      description: "дать ноте звучать после атаки." },
+    { id: "staccato", label: ".", name: "Staccato",
+      description: "короткое отрывистое звучание." },
+    { id: "accent", label: ">", name: "Accent",
+      description: "нота играется громче." },
+    { id: "heavy_accent", label: ">>", name: "Heavy accent",
+      description: "сильный акцент." },
+    { id: "ghost", label: "(g)", name: "Ghost note",
+      description: "призрачная, очень тихая или неопределённая нота." },
+    { id: "harmonic_natural", label: "<>", name: "Natural harmonic",
+      description: "натуральный флажолет." },
+    { id: "harmonic_artificial", label: "H<>", name: "Artificial harmonic",
+      description: "искусственный флажолет." },
+    { id: "harmonic_pinch", label: "P.H.", name: "Pinch harmonic",
+      description: "медиаторный флажолет." },
+    { id: "tapping", label: "T", name: "Tapping",
+      description: "звук извлекается пальцем на грифе." },
+    { id: "trill", label: "tr~~", name: "Trill",
+      description: "быстрое чередование двух нот." },
+    { id: "tremolo", label: "///", name: "Tremolo",
+      description: "быстрое повторение ноты." },
+    { id: "grace", label: "gr", name: "Grace note",
+      description: "форшлаг, короткая нота перед основной." },
   ];
 
   const STRING_NAMES = ["e", "B", "G", "D", "A", "E"];
@@ -308,6 +328,11 @@
               </div>
             </div>
 
+            <details class="tab-editor-legend">
+              <summary>Что означают значки</summary>
+              <div id="tabEditorLegend" class="tab-editor-legend-grid"></div>
+            </details>
+
             <div class="tab-editor-hint small text-secondary">
               Клик по ноте — выбрать и перейти к ней. Клик по пустому месту в табах — точка старта
               (с какого места играть). «B» — режим добавления нот: клик по строке
@@ -400,6 +425,7 @@
       tlStatus: byId("tlStatus"),
       tlStart: byId("tlStart"),
       mode: byId("tabEditorMode"),
+      legendGrid: byId("tabEditorLegend"),
       tlLabels: byId("tlLabels"),
       tlScroll: byId("tlScroll"),
       tlSvg: byId("tlSvg"),
@@ -415,14 +441,33 @@
     state.elements.techniqueGroup.innerHTML = TECHNIQUES.map(
       (technique) =>
         `<button type="button" class="btn btn-outline-light" data-technique="${technique.id}"
-                 title="${escapeHtml(technique.title)}">${escapeHtml(technique.label)}</button>`
+                 title="${escapeHtml(`${technique.label} — ${technique.name}: ${technique.description}`)}"
+                 aria-label="${escapeHtml(`${technique.name}: ${technique.description}`)}">${escapeHtml(technique.label)}</button>`
     ).join("");
 
     state.elements.effectsGroup.innerHTML = EFFECTS.map(
       (effect) =>
         `<button type="button" class="btn btn-outline-light" data-effect="${effect.id}"
-                 title="${escapeHtml(effect.title)}">${escapeHtml(effect.label)}</button>`
+                 title="${escapeHtml(`${effect.label} — ${effect.name}: ${effect.description}`)}"
+                 aria-label="${escapeHtml(`${effect.name}: ${effect.description}`)}">${escapeHtml(effect.label)}</button>`
     ).join("");
+
+    // Legend: every technique and effect with its Russian name and meaning.
+    if (state.elements.legendGrid) {
+      const legend = [
+        ...TECHNIQUES.map((item) => ({ ...item, group: "Техника" })),
+        ...EFFECTS.map((item) => ({ ...item, group: "Эффект" })),
+      ];
+      state.elements.legendGrid.innerHTML = legend
+        .map(
+          (item) =>
+            `<div class="tl-legend-item">
+               <span class="tl-legend-glyph">${escapeHtml(item.label)}</span>
+               <span><b>${escapeHtml(item.name)}</b> — ${escapeHtml(item.description)}</span>
+             </div>`
+        )
+        .join("");
+    }
 
     bindEvents();
     state.modal = new bootstrap.Modal(wrapper);
@@ -1183,6 +1228,10 @@
       return;
     }
 
+    // Preview is exclusive with the chart transport: never layer the full mix
+    // over the stems/guitar. stopAllAudio() also stops a previous preview.
+    stopAllAudio();
+
     try {
       const detail = await api(`/admin/songs/${state.songId}`);
       if (!detail.ok) return;
@@ -1402,6 +1451,9 @@
   const Audio = {
     ctx: null,
     master: null,
+    //: Dedicated sampler output: the toolbar «Гитара» button stays audible
+    //: even when the timeline volume slider is low. It is not the stem mix.
+    samplerGain: null,
     noise: null,
     volume: 0.8,
   };
@@ -1414,6 +1466,9 @@
       Audio.master = Audio.ctx.createGain();
       Audio.master.gain.value = Audio.volume;
       Audio.master.connect(Audio.ctx.destination);
+      Audio.samplerGain = Audio.ctx.createGain();
+      Audio.samplerGain.gain.value = 0.9;
+      Audio.samplerGain.connect(Audio.ctx.destination);
     }
     if (Audio.ctx.state === "suspended") {
       Audio.ctx.resume().catch(() => {});
@@ -1580,7 +1635,7 @@
 
       this.ready = this.map.some(Boolean);
       setTimelineStatus(this.ready
-        ? `банк гитары готов (${this.regions.length} регионов)`
+        ? `банк: ${sfz.path}, ${this.regions.length} регионов`
         : "банк гитары: нет пригодных регионов", !this.ready);
       return this;
     },
@@ -1683,6 +1738,9 @@
         await this.loadRegion(region);
       }
       if (hasDead) await this.loadDeadSample();
+      setTimelineStatus(
+        `банк: ${this.sfzPath}, регионов: ${this.regions.length}, сэмплов: ${needed.size}`
+      );
     },
 
     async loadDeadSample() {
@@ -1804,7 +1862,7 @@
         }
         gain.gain.linearRampToValueAtTime(0.0001, end);
 
-        source.connect(gain).connect(Audio.master);
+        source.connect(gain).connect(Audio.samplerGain);
         source.start(t);
         source.stop(end + 0.02);
         this.sources.push(source);
@@ -1838,7 +1896,7 @@
         );
         gain.gain.setValueAtTime(0.5 * scale, time);
         gain.gain.linearRampToValueAtTime(0.0001, end);
-        source.connect(gain).connect(Audio.master);
+        source.connect(gain).connect(Audio.samplerGain);
         source.start(time);
         source.stop(end + 0.02);
         this.sources.push(source);
@@ -1863,7 +1921,7 @@
       const end = time + Math.min(0.16, Math.max(0.05, duration));
       gain.gain.setValueAtTime(0.26 * scale, time);
       gain.gain.exponentialRampToValueAtTime(0.001, end);
-      source.connect(filter).connect(gain).connect(Audio.master);
+      source.connect(filter).connect(gain).connect(Audio.samplerGain);
       source.start(time);
       source.stop(end + 0.02);
       this.sources.push(source);
@@ -2231,13 +2289,18 @@
           : null;
       }
       state.timeline.lanes = lanes;
-      // Default the sampler to off when the recorded mix is present; a song
-      // with no playable audio auto-enables it so Play still sounds.
+      // Default the sampler to off only when the mix already has an audible
+      // guitar stem. No guitar stem (or its chart volume is 0) → auto-on so
+      // Play is not silent; a full-mix instrumental also contains the guitar.
       if (!state.timeline.defaultsApplied) {
         state.timeline.defaultsApplied = true;
-        const hasAudio = lanes.some((lane) => Boolean(lane.file));
+        const stemsMode = state.timeline.audioMode === "stems";
+        const guitarLane = lanes.find((lane) => lane.role === "guitar");
+        const guitarAudible = stemsMode
+          ? Boolean(guitarLane && guitarLane.file) && chartVolume("guitar") > 0.01
+          : true;
         if (state.elements.tlGuitar) {
-          state.elements.tlGuitar.checked = !hasAudio;
+          state.elements.tlGuitar.checked = !guitarAudible;
         }
       }
       drawTimeline();
@@ -2673,6 +2736,10 @@
     state.timeline.raf = 0;
     for (const lane of state.timeline.lanes) lane.gainNode = null;
     GuitarSampler.stop();
+    // The Preview MP3 is a separate HTML audio element: pausing the chart
+    // transport must silence it too, or the song keeps playing in the
+    // background after Space/Stop.
+    stopPreview();
     hidePlayhead();
     if (state.elements.tlStop) state.elements.tlStop.disabled = true;
     if (state.elements.tlPlay) state.elements.tlPlay.classList.remove("active");

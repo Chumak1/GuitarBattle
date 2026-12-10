@@ -2286,3 +2286,41 @@ code {
   color: #ffc107;
   border-color: rgba(255, 193, 7, 0.5);
 }
+
+/* Collapsible legend for techniques and effects. */
+.tab-editor-legend {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.tab-editor-legend summary {
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.tab-editor-legend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 6px 18px;
+  margin-top: 8px;
+}
+
+.tl-legend-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.75rem;
+}
+
+.tl-legend-glyph {
+  flex: 0 0 52px;
+  color: #ffc107;
+  font-weight: 700;
+  text-align: right;
+}
