@@ -59,6 +59,18 @@ CHART_EFFECTS = (
 #: Default tuning of an empty chart, high E first (the chart string order).
 DEFAULT_TUNING: tuple[int, ...] = (64, 59, 55, 50, 45, 40)
 
+#: Roles of the recorded audio in the timeline. Their volumes are a per-song
+#: initial mix; the MIDI backing (synth) is deliberately not in this map.
+AUDIO_VOLUME_ROLES = ("drums", "bass", "guitar", "others", "instrumental")
+#: Defaults used when a chart does not set a volume for a role.
+DEFAULT_AUDIO_VOLUMES = {
+    "drums": 0.45,
+    "bass": 0.45,
+    "guitar": 0.45,
+    "others": 0.45,
+    "instrumental": 1.0,
+}
+
 
 class ChartTempoChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -178,6 +190,9 @@ class ChartDocument(BaseModel):
     #: instrumental/preview can run past the last chart note). Additive: an
     #: older client ignores it, an older chart normalises to the last note end.
     total_beats: float | None = Field(default=None, ge=0.0, le=200000.0)
+    #: Per-role initial audio mix (0..1). Missing entries use the defaults;
+    #: it never changes the MIDI backing or scoring.
+    audio_volumes: dict[str, float] = Field(default_factory=dict)
     tempo_changes: list[ChartTempoChange] = Field(default_factory=list)
     time_signature_changes: list[ChartTimeSignatureChange] = Field(
         default_factory=list
@@ -221,6 +236,24 @@ class ChartDocument(BaseModel):
         if len(value) > MAX_NOTES:
             raise ValueError(f"A chart cannot hold more than {MAX_NOTES} notes")
         return value
+
+    @field_validator("audio_volumes")
+    @classmethod
+    def validate_audio_volumes(cls, value: dict[str, float]) -> dict[str, float]:
+        cleaned: dict[str, float] = {}
+        for role, volume in value.items():
+            name = str(role).strip().lower()
+            if name not in AUDIO_VOLUME_ROLES:
+                raise ValueError(
+                    "Unknown audio role "
+                    f"{name!r}; expected one of {', '.join(AUDIO_VOLUME_ROLES)}"
+                )
+            try:
+                number = float(volume)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Volume for {name!r} must be a number") from exc
+            cleaned[name] = max(0.0, min(1.0, number))
+        return cleaned
 
     @model_validator(mode="after")
     def normalise_document(self) -> "ChartDocument":

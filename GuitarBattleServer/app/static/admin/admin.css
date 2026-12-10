@@ -2175,3 +2175,30 @@ code {
 #tabEditorMode {
   white-space: nowrap;
 }
+
+/* Per-lane initial volume strips in the timeline label column. */
+.tl-lane-label {
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 2px 4px;
+  padding: 2px 8px;
+}
+
+.tl-lane-name {
+  flex: 1 0 100%;
+  font-size: 0.6rem;
+}
+
+.tl-lane-volume {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 14px;
+  accent-color: #5fbf9a;
+}
+
+.tl-lane-value {
+  flex: 0 0 30px;
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.58rem;
+  text-align: right;
+}

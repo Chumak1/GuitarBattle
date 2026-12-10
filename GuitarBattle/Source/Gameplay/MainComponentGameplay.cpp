@@ -948,6 +948,7 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     double chartBpm = 0.0;
     juce::String chartOriginalTuning;
     double chartTotalBeats = 0.0;
+    TabChart::AudioVolumes chartAudioVolumes;
 
     if (found->chart.existsAsFile())
     {
@@ -973,6 +974,7 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartSignatureDenominator = chart.denominator;
                 chartOriginalTuning = chart.originalLabel;
                 chartTotalBeats = chart.totalBeats;
+                chartAudioVolumes = chart.audioVolumes;
 
                 MidiParser::fitChartToTuning(parsedNotes, currentTuning);
 
@@ -1102,6 +1104,32 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     tablatureComponent.setTuning(currentTuning, currentTuningName);
     tablatureComponent.setOriginalTuningHint(chartLoaded ? chartOriginalTuning
                                                          : juce::String());
+
+    // Per-song initial audio mix from the chart. It only seeds the faders for
+    // this song; the player can move them and the saved global settings are
+    // not touched. A role missing from the chart keeps the current fader.
+    if (chartLoaded)
+    {
+        auto applyMix = [](juce::Slider& slider,
+                           std::atomic<float>& target,
+                           float volume)
+        {
+            if (volume < 0.0f)
+                return;
+
+            const float clamped = juce::jlimit(0.0f, 1.0f, volume);
+            target.store(clamped, std::memory_order_relaxed);
+            slider.setValue(clamped, juce::dontSendNotification);
+        };
+
+        applyMix(midiDrumsVolumeSlider, midiDrumsVolume, chartAudioVolumes.drums);
+        applyMix(midiBassVolumeSlider, midiBassVolume, chartAudioVolumes.bass);
+        applyMix(midiRhythmGuitarVolumeSlider, midiRhythmGuitarVolume,
+                 chartAudioVolumes.guitar);
+        applyMix(midiPianoVolumeSlider, midiPianoVolume, chartAudioVolumes.others);
+        applyMix(instrumentalMixerVolumeSlider, instrumentalMixerVolume,
+                 chartAudioVolumes.instrumental);
+    }
 
     // The chart runs to the end of the MIDI file: no fixed duration cap.
     // Instrumental stems are loaded to their full length as well.

@@ -214,6 +214,16 @@ namespace TabChart
         return true;
     }
 
+    struct AudioVolumes
+    {
+        // -1 = not set in the chart, keep the player's current fader.
+        float drums = -1.0f;
+        float bass = -1.0f;
+        float guitar = -1.0f;
+        float others = -1.0f;
+        float instrumental = -1.0f;
+    };
+
     struct Document
     {
         std::vector<TabNote> notes;
@@ -224,6 +234,7 @@ namespace TabChart
         //: Song length in beats including an outro with no notes (0 when the
         //: chart does not declare one; the notes then define the length).
         double totalBeats = 0.0;
+        AudioVolumes audioVolumes;
         //: Original tuning in the client layout (0 = low E), i.e. the tuning
         //: the song was written in. The tablature/scoring are fitted to the
         //: player's tuning after parsing.
@@ -262,6 +273,24 @@ namespace TabChart
         result.bpm = static_cast<double> (document.getProperty ("tempo", 0.0));
         result.totalBeats = juce::jmax (
             0.0, static_cast<double> (document.getProperty ("total_beats", 0.0)));
+
+        // Per-role initial mix. Missing entries stay -1 (keep the player's
+        // current fader); the MIDI GTR synth is not part of this map.
+        if (const auto volumes = document.getProperty ("audio_volumes", juce::var());
+            volumes.isObject())
+        {
+            const auto read = [&volumes] (const char* role) -> float
+            {
+                const auto value = volumes.getProperty (role, juce::var());
+                if (value.isVoid() || value.isUndefined())
+                    return -1.0f;
+                return juce::jlimit (0.0f, 1.0f, static_cast<float> (static_cast<double> (value)));
+            };
+
+            result.audioVolumes = { read ("drums"), read ("bass"),
+                                    read ("guitar"), read ("others"),
+                                    read ("instrumental") };
+        }
 
         if (const auto* signature = document.getProperty ("time_signature", juce::var()).getArray())
         {

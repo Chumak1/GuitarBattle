@@ -64,8 +64,18 @@ if ($LASTEXITCODE -ne 0) { throw "tar failed" }
 Write-Host ("    {0:N0} bytes" -f (Get-Item $localTar).Length)
 
 Write-Host "== 2/5 uploading to $Target"
-scp -i $KeyPath -o BatchMode=yes $localTar "${Target}:/tmp/gb-deploy.tar.gz"
-if ($LASTEXITCODE -ne 0) { throw "scp failed" }
+# scp writes progress to stderr, which PowerShell surfaces as an error record;
+# a bare $LASTEXITCODE check is therefore unreliable here. Verify the uploaded
+# archive by its remote size, with a couple of retries.
+$localSize = (Get-Item $localTar).Length
+$uploaded = $false
+for ($attempt = 1; $attempt -le 3 -and -not $uploaded; $attempt++) {
+    if ($attempt -gt 1) { Write-Host "    retry $attempt"; Start-Sleep -Seconds 3 }
+    scp -i $KeyPath -o BatchMode=yes $localTar "${Target}:/tmp/gb-deploy.tar.gz"
+    $remoteSize = ssh -i $KeyPath -o BatchMode=yes $Target "stat -c %s /tmp/gb-deploy.tar.gz 2>/dev/null || echo 0"
+    if ("$remoteSize".Trim() -eq "$localSize") { $uploaded = $true }
+}
+if (-not $uploaded) { throw "scp failed: remote archive size mismatch" }
 
 $build = if ($NoBuild) { "echo 'skipping rebuild'" } else { "sudo docker compose up -d --build" }
 

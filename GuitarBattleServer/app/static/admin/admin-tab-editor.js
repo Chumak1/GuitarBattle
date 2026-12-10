@@ -69,6 +69,33 @@
 
   const STRING_NAMES = ["e", "B", "G", "D", "A", "E"];
 
+  //: Initial per-role mix, mirrored from the server schema. The MIDI GTR synth
+  //: is not part of this map: it is not a recorded track.
+  const AUDIO_VOLUME_ROLES = ["drums", "bass", "guitar", "others", "instrumental"];
+  const DEFAULT_AUDIO_VOLUMES = {
+    drums: 0.45,
+    bass: 0.45,
+    guitar: 0.45,
+    others: 0.45,
+    instrumental: 1.0,
+  };
+
+  function chartVolume(role) {
+    const map = (state.chart && state.chart.audio_volumes) || {};
+    const value = Number(map[role]);
+    if (Number.isFinite(value)) return Math.max(0, Math.min(1, value));
+    const fallback = DEFAULT_AUDIO_VOLUMES[role];
+    return typeof fallback === "number" ? fallback : 0.45;
+  }
+
+  function setChartVolume(role, value) {
+    if (!state.chart) return;
+    if (!state.chart.audio_volumes || typeof state.chart.audio_volumes !== "object") {
+      state.chart.audio_volumes = {};
+    }
+    state.chart.audio_volumes[role] = Math.max(0, Math.min(1, Number(value) || 0));
+  }
+
   const state = {
     songId: null,
     songTitle: "",
@@ -435,6 +462,22 @@
     el.tlSvg.addEventListener("pointermove", onTimelinePointerMove);
     el.tlSvg.addEventListener("pointerup", onTimelinePointerUp);
     el.tlSvg.addEventListener("pointercancel", onTimelinePointerUp);
+
+    // Per-lane initial volume strips: update the chart, the live gain and the
+    // label. The TABS lane has no strip.
+    el.tlLabels.addEventListener("input", (event) => {
+      const input = event.target.closest("input[data-volume-role]");
+      if (!input || !state.chart) return;
+      const role = input.dataset.volumeRole;
+      const value = Math.max(0, Math.min(1, Number(input.value) / 100));
+      setChartVolume(role, value);
+      const row = input.closest(".tl-lane-label");
+      const label = row ? row.querySelector(".tl-lane-value") : null;
+      if (label) label.textContent = `${Math.round(value * 100)}%`;
+      const lane = state.timeline.lanes.find((item) => item.role === role);
+      if (lane && lane.gainNode) lane.gainNode.gain.value = value;
+      markDirty();
+    });
 
     // The tab grid and the timeline share one beat scale: scrolling either one
     // moves the other, with a guard so the mirrored event does not bounce back.
@@ -1263,6 +1306,11 @@
       // The grid length follows the audio; the chart carries it so the game can
       // show the outro bars after the last note.
       body.total_beats = totalBeats();
+      // Initial per-role mix. Send the full map so a reload is deterministic.
+      body.audio_volumes = {};
+      for (const role of AUDIO_VOLUME_ROLES) {
+        body.audio_volumes[role] = chartVolume(role);
+      }
       const response = await api(`/admin/songs/${state.songId}/chart`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -2027,8 +2075,15 @@
     // Sticky labels column, one row per SVG band.
     const labelRows = [`<div class="tl-label-row" style="height:${TL.rulerH}px">ТАКТЫ</div>`];
     for (const lane of lanes) {
+      const volume = Math.round(chartVolume(lane.role) * 100);
       labelRows.push(
-        `<div class="tl-label-row" style="height:${TL.laneH}px">${escapeHtml(lane.label)}</div>`
+        `<div class="tl-label-row tl-lane-label" style="height:${TL.laneH}px">
+           <span class="tl-lane-name">${escapeHtml(lane.label)}</span>
+           <input type="range" class="tl-lane-volume" min="0" max="100" step="1"
+                  value="${volume}" data-volume-role="${escapeHtml(lane.role)}"
+                  aria-label="Громкость ${escapeHtml(lane.label)}">
+           <span class="tl-lane-value">${volume}%</span>
+         </div>`
       );
     }
     labelRows.push(`<div class="tl-label-row" style="height:${TL.tabsH}px">ТАБЫ</div>`);
@@ -2269,10 +2324,11 @@
         const source = ctx.createBufferSource();
         source.buffer = lane.buffer;
         const gain = ctx.createGain();
-        gain.gain.value = state.timeline.audioMode === "instrumental" ? 0.9 : 0.55;
+        gain.gain.value = chartVolume(lane.role);
         source.connect(gain).connect(Audio.master);
         source.start(startAt, fromSeconds);
         sources.push(source);
+        lane.gainNode = gain;
         endSeconds = Math.max(endSeconds, lane.buffer.duration - fromSeconds);
       }
 
@@ -2515,6 +2571,7 @@
     state.timeline.transport = null;
     cancelAnimationFrame(state.timeline.raf);
     state.timeline.raf = 0;
+    for (const lane of state.timeline.lanes) lane.gainNode = null;
     GuitarSampler.stop();
     hidePlayhead();
     if (state.elements.tlStop) state.elements.tlStop.disabled = true;

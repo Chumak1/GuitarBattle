@@ -1114,3 +1114,47 @@ def test_gpif_combined_effects_and_tapping():
         "trill",
         "tremolo",
     }
+
+
+def test_audio_volumes_round_trip_and_clamp(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "notes": [],
+        "audio_volumes": {
+            "drums": 0.2,
+            "guitar": 0.8,
+            "instrumental": 2.0,   # clamped to 1.0
+            "bass": -1.0,          # clamped to 0.0
+        },
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    volumes = saved.json()["chart"]["audio_volumes"]
+    assert volumes == {"drums": 0.2, "guitar": 0.8, "instrumental": 1.0, "bass": 0.0}
+
+    reloaded = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()["chart"]["audio_volumes"]
+    assert reloaded == volumes
+
+    bad = db_client.put(
+        _chart_url(song["id"]),
+        json={**payload, "audio_volumes": {"piano": 0.5}},
+        headers=_admin_headers(admin_user),
+    )
+    assert bad.status_code == 422
+
+
+def test_old_chart_has_empty_audio_volumes(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    saved = db_client.put(
+        _chart_url(song["id"]),
+        json={"format": "ffchart", "notes": []},
+        headers=_admin_headers(admin_user),
+    )
+    assert saved.status_code == 200
+    # Missing map = defaults on both sides, never an error.
+    assert saved.json()["chart"]["audio_volumes"] == {}
