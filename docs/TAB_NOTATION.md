@@ -62,7 +62,17 @@ match.
   attack may be softer than a picked note.
 - `slide`: accept the source pitch at the start and the target pitch by the end
   of the slide window (same tolerance approach as bends).
-- `dead`: timing-only, no pitch requirement (already implemented).
+- `dead`: **display and audio only, never scored**. A dead note is shown as X
+  and still sounds in the backing, but it is not a scoring target:
+  - not counted in `notes_total`, accuracy, perfect/good/miss counters, combo,
+    XP, personal bests or rating;
+  - missing it does not break the combo and does not count as a miss;
+  - the game target cursor skips it automatically;
+  - practice mode advances past it without waiting for an attack;
+  - duels and online sessions exclude it for both players.
+
+The chart still contains the dead note so the tablature, audio rendering and
+editor show it. Only the scoring/target layer ignores it.
 
 ## Not in the first version
 

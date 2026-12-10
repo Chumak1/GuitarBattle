@@ -1,0 +1,499 @@
+"""Song chart: validation, Guitar Pro import, MIDI seed and editor saves.
+
+The chart (``ffchart``) is the source of truth for tabs, techniques and
+scoring; the MIDI file stays the audio backing. These tests cover:
+
+* schema validation the editor relies on (string 0..5, frets, techniques);
+* GP5 import preserves string, fret, H/P, slide and dead note;
+* GPIF (GP7/GP8) import preserves the same properties;
+* a MIDI upload seeds a chart without losing a note;
+* ``PUT /admin/songs/{id}/chart`` validates, re-renders the MIDI and bumps
+  both revisions once;
+* the public chart endpoint follows the song visibility rules and a song
+  without a chart answers 404 (the client falls back to MIDI).
+"""
+from __future__ import annotations
+
+import io
+import zipfile
+
+import guitarpro
+import mido
+import pytest
+from pydantic import ValidationError
+
+from app.schemas.song_chart import ChartDocument
+from app.services.guitar_pro import parse_guitar_pro_document
+from app.services.midi_parser import parse_midi
+from app.services.song_chart import chart_from_document, chart_from_midi
+from tests import helpers
+from tests.test_guitar_pro import _build_gp5
+
+pytestmark = pytest.mark.db
+
+
+def _admin_headers(admin_user):
+    return admin_user["headers"]
+
+
+def _chart_url(song_id: str) -> str:
+    return f"{helpers.API}/admin/songs/{song_id}/chart"
+
+
+def _technique_gp5() -> bytes:
+    """One plain note, one hammer target, one slide, one dead note."""
+    return _build_gp5(
+        notes=[
+            (3, 1, guitarpro.NoteType.normal, None),
+            (5, 1, guitarpro.NoteType.normal, None, {"hammer": True}),
+            (5, 1, guitarpro.NoteType.normal, None),
+            (
+                7,
+                1,
+                guitarpro.NoteType.normal,
+                None,
+                {"slides": [guitarpro.SlideType.shiftSlideTo]},
+            ),
+            (3, 2, guitarpro.NoteType.dead, None),
+        ]
+    )
+
+
+def _technique_gpif() -> bytes:
+    """GPIF fixture with HopoDestination and a Slide flag on the pair."""
+    xml = """<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <MasterTrack>
+    <Automations>
+      <Automation><Type>Tempo</Type><Bar>0</Bar><Position>0</Position><Value>120 2</Value></Automation>
+    </Automations>
+  </MasterTrack>
+  <Tracks>
+    <Track id="0">
+      <Name>Lead</Name>
+      <InstrumentSet><Type>electricGuitar</Type></InstrumentSet>
+      <Staves>
+        <Staff>
+          <Properties>
+            <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
+          </Properties>
+        </Staff>
+      </Staves>
+    </Track>
+  </Tracks>
+  <MasterBars>
+    <MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar>
+    <MasterBar><Time>4/4</Time><Bars>1</Bars></MasterBar>
+    <MasterBar><Time>4/4</Time><Bars>2</Bars></MasterBar>
+    <MasterBar><Time>4/4</Time><Bars>3</Bars></MasterBar>
+  </MasterBars>
+  <Bars>
+    <Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar>
+    <Bar id="1"><Voices>1 -1 -1 -1</Voices></Bar>
+    <Bar id="2"><Voices>2 -1 -1 -1</Voices></Bar>
+    <Bar id="3"><Voices>3 -1 -1 -1</Voices></Bar>
+  </Bars>
+  <Voices>
+    <Voice id="0"><Beats>0</Beats></Voice>
+    <Voice id="1"><Beats>1</Beats></Voice>
+    <Voice id="2"><Beats>2</Beats></Voice>
+    <Voice id="3"><Beats>3</Beats></Voice>
+  </Voices>
+  <Beats>
+    <Beat id="0"><Rhythm ref="0" /><Notes>0</Notes></Beat>
+    <Beat id="1"><Rhythm ref="0" /><Notes>1</Notes></Beat>
+    <Beat id="2"><Rhythm ref="0" /><Notes>2</Notes></Beat>
+    <Beat id="3"><Rhythm ref="0" /><Notes>3</Notes></Beat>
+  </Beats>
+  <Notes>
+    <Note id="0">
+      <Properties>
+        <Property name="Midi"><Number>64</Number></Property>
+        <Property name="String"><String>0</String></Property>
+        <Property name="Fret"><Fret>0</Fret></Property>
+      </Properties>
+    </Note>
+    <Note id="1">
+      <Properties>
+        <Property name="Midi"><Number>67</Number></Property>
+        <Property name="String"><String>0</String></Property>
+        <Property name="Fret"><Fret>3</Fret></Property>
+        <Property name="HopoDestination"><Enable /></Property>
+      </Properties>
+    </Note>
+    <Note id="2">
+      <Properties>
+        <Property name="Midi"><Number>69</Number></Property>
+        <Property name="String"><String>0</String></Property>
+        <Property name="Fret"><Fret>5</Fret></Property>
+      </Properties>
+    </Note>
+    <Note id="3">
+      <Properties>
+        <Property name="Midi"><Number>71</Number></Property>
+        <Property name="String"><String>0</String></Property>
+        <Property name="Fret"><Fret>7</Fret></Property>
+        <Property name="Slide"><Number>1</Number></Property>
+      </Properties>
+    </Note>
+  </Notes>
+  <Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm></Rhythms>
+</GPIF>
+"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Content/score.gpif", xml)
+    return buffer.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Schema
+# ---------------------------------------------------------------------------
+def test_chart_schema_normalises_techniques_and_anchors():
+    chart = ChartDocument.model_validate(
+        {
+            "tempo": 140,
+            "time_signature": [3, 4],
+            "notes": [
+                {"string": 0, "fret": 3, "start_beat": 0, "duration_beats": 0.5,
+                 "technique": "hammer_on"},
+                {"string": 0, "fret": 5, "start_beat": 0.5, "duration_beats": 0.5,
+                 "technique": "slide", "slide_target_fret": 7},
+                {"string": 1, "fret": 3, "start_beat": 1, "duration_beats": 0.5,
+                 "technique": "dead"},
+            ],
+        }
+    )
+    assert chart.tempo_changes[0].beat == 0.0
+    assert chart.time_signature_changes[0].numerator == 3
+    assert [note.id for note in chart.notes] == ["n1", "n2", "n3"]
+    assert chart.notes[1].slide_direction == "up"
+    assert chart.notes[2].dead is True
+    assert chart.notes[2].technique == "dead"
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        {"string": 6, "fret": 3, "start_beat": 0, "duration_beats": 1},
+        {"string": 0, "fret": 37, "start_beat": 0, "duration_beats": 1},
+        {"string": 0, "fret": 3, "start_beat": -1, "duration_beats": 1},
+        {"string": 0, "fret": 3, "start_beat": 0, "duration_beats": 0},
+        {"string": 0, "fret": 3, "start_beat": 0, "duration_beats": 1,
+         "technique": "tap"},
+    ],
+)
+def test_chart_schema_rejects_invalid_notes(note):
+    with pytest.raises(ValidationError):
+        ChartDocument.model_validate({"notes": [note]})
+
+
+def test_chart_schema_rejects_wrong_tuning_length():
+    with pytest.raises(ValidationError):
+        ChartDocument.model_validate({"tuning": [64, 59, 55], "notes": []})
+
+
+# ---------------------------------------------------------------------------
+# Guitar Pro import
+# ---------------------------------------------------------------------------
+def test_gp5_import_keeps_string_fret_and_techniques():
+    document = parse_guitar_pro_document(_technique_gp5(), "techniques.gp5")
+    chart = chart_from_document(document, source="guitar_pro")
+    notes = chart["notes"]
+
+    assert notes[0]["string"] == 0
+    assert notes[0]["fret"] == 3
+    assert notes[0]["technique"] == "none"
+
+    # H/P lives on the target note only.
+    assert notes[1]["fret"] == 5
+    assert notes[1]["technique"] == "hammer_on"
+
+    # The slide starts on fret 5 and names fret 7 as its destination.
+    assert notes[2]["technique"] == "slide"
+    assert notes[2]["slide_target_fret"] == 7
+    assert notes[2]["slide_direction"] == "up"
+    # ... and the destination keeps its own plain attack.
+    assert notes[3]["fret"] == 7
+    assert notes[3]["technique"] == "none"
+
+    assert notes[4]["dead"] is True
+    assert notes[4]["string"] == 1
+
+
+def test_gpif_import_keeps_techniques_and_tuning():
+    document = parse_guitar_pro_document(_technique_gpif(), "techniques.gp")
+    chart = chart_from_document(document, source="guitar_pro")
+
+    assert chart["tuning"] == [64, 59, 55, 50, 45, 40]
+    notes = chart["notes"]
+    assert [note["fret"] for note in notes] == [0, 3, 5, 7]
+    assert [note["string"] for note in notes] == [0, 0, 0, 0]
+    # HopoDestination marks the target of the legato pair.
+    assert notes[1]["technique"] == "hammer_on"
+    # The Slide flag (bit 0 = shift) marks the departure of the pair.
+    assert notes[2]["technique"] == "slide"
+    assert notes[2]["slide_target_fret"] == 7
+
+
+def test_guitar_pro_midi_render_contains_dead_marker_and_slide_ramp():
+    from app.services.song_chart import chart_to_midi
+
+    chart = chart_from_document(
+        parse_guitar_pro_document(_technique_gp5(), "techniques.gp5"),
+        source="guitar_pro",
+    )
+    midi = mido.MidiFile(file=io.BytesIO(chart_to_midi(chart)))
+    messages = [message for track in midi.tracks for message in track]
+
+    velocities = [m.velocity for m in messages if m.type == "note_on"]
+    assert 1 in velocities  # the dead note keeps the reserved marker
+    wheels = [m.pitch for m in messages if m.type == "pitchwheel"]
+    assert 8191 in wheels  # the slide ramp reaches its destination
+
+
+# ---------------------------------------------------------------------------
+# MIDI seed
+# ---------------------------------------------------------------------------
+def test_midi_seed_places_every_note_on_the_six_strings():
+    midi = helpers.build_midi_bytes(note=64, duration_ticks=480)
+    parsed = parse_midi(midi)
+    chart = chart_from_midi(parsed, bpm=120, numerator=4, denominator=4)
+
+    assert len(chart["notes"]) == parsed["note_count"] == 1
+    note = chart["notes"][0]
+    # E4 is the open high E: the lowest playable fret wins.
+    assert note["string"] == 0
+    assert note["fret"] == 0
+    assert note["technique"] == "none"
+    assert note["start_beat"] == 0.0
+    assert note["duration_beats"] == pytest.approx(1.0)
+
+
+def test_midi_seed_keeps_unplayable_pitches():
+    # MIDI note 12 is far below the lowest string; the seed must not drop it.
+    midi = helpers.build_midi_bytes(note=12)
+    parsed = parse_midi(midi)
+    chart = chart_from_midi(parsed, bpm=120)
+    assert len(chart["notes"]) == 1
+    assert 0 <= chart["notes"][0]["string"] <= 5
+    assert 0 <= chart["notes"][0]["fret"] <= 36
+
+
+# ---------------------------------------------------------------------------
+# HTTP: admin chart endpoints
+# ---------------------------------------------------------------------------
+def test_gp_upload_creates_the_chart(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+
+    response = db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.gp5", _technique_gp5(), "application/octet-stream")},
+        headers=_admin_headers(admin_user),
+    )
+    assert response.status_code == 201, response.text
+
+    chart_response = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    )
+    assert chart_response.status_code == 200, chart_response.text
+    payload = chart_response.json()
+    assert payload["revision"] == 1
+    assert payload["source"] == "guitar_pro"
+    assert payload["chart"]["format"] == "ffchart"
+    techniques = [note["technique"] for note in payload["chart"]["notes"]]
+    assert "hammer_on" in techniques
+    assert "slide" in techniques
+    assert "dead" in techniques
+
+
+def test_midi_upload_seeds_a_chart(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+
+    response = db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=67), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+    assert response.status_code == 201, response.text
+
+    chart = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()
+    assert chart["source"] == "midi"
+    assert len(chart["chart"]["notes"]) == 1
+    assert chart["chart"]["notes"][0]["fret"] == 3
+    assert chart["chart"]["notes"][0]["string"] == 0
+
+
+def test_put_chart_validates_stores_and_regenerates_midi(
+    db_client, db_session, admin_user
+):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    upload = db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+    assert upload.status_code == 201, upload.text
+    before = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    version_before = before["version"]
+
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "notes": [
+            {"string": 0, "fret": 3, "start_beat": 0.0, "duration_beats": 1.0},
+            {"string": 0, "fret": 5, "start_beat": 1.0, "duration_beats": 1.0,
+             "technique": "hammer_on"},
+            {"string": 1, "fret": 3, "start_beat": 2.0, "duration_beats": 1.0,
+             "technique": "dead"},
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["revision"] == 2  # the upload created revision 1
+    assert body["source"] == "manual"
+    assert body["song_version"] == version_before + 1
+    assert [note["technique"] for note in body["chart"]["notes"]] == [
+        "none",
+        "hammer_on",
+        "dead",
+    ]
+
+    # The MIDI backing was regenerated: three attacks, the dead one at velocity 1.
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    assert downloaded.status_code == 200
+    parsed = parse_midi(downloaded.content)
+    assert parsed["note_count"] == 3
+    assert sorted(note["velocity"] for note in parsed["notes"])[0] == 1
+
+
+def test_put_chart_rejects_an_invalid_string(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    response = db_client.put(
+        _chart_url(song["id"]),
+        json={"notes": [{"string": 9, "fret": 3, "start_beat": 0, "duration_beats": 1}]},
+        headers=_admin_headers(admin_user),
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_put_chart_unknown_song_is_404(db_client, db_session, admin_user):
+    response = db_client.put(
+        _chart_url("00000000-0000-0000-0000-000000000000"),
+        json={"notes": []},
+        headers=_admin_headers(admin_user),
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_seed_endpoint_needs_overwrite(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+
+    first = db_client.post(
+        f"{_chart_url(song['id'])}/seed", headers=_admin_headers(admin_user)
+    )
+    assert first.status_code == 409, first.text
+
+    forced = db_client.post(
+        f"{_chart_url(song['id'])}/seed?overwrite=true",
+        headers=_admin_headers(admin_user),
+    )
+    assert forced.status_code == 200, forced.text
+    assert forced.json()["chart"]["notes"][0]["fret"] == 0
+
+
+def test_seed_endpoint_without_midi_is_404(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    response = db_client.post(
+        f"{_chart_url(song['id'])}/seed", headers=_admin_headers(admin_user)
+    )
+    assert response.status_code == 404, response.text
+
+
+# ---------------------------------------------------------------------------
+# HTTP: public chart endpoint and visibility
+# ---------------------------------------------------------------------------
+def test_public_chart_is_served_with_the_detail(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+    helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])
+
+    detail = db_client.get(f"{helpers.API}/songs/{song['slug']}").json()
+    assert detail["chart_revision"] == 1
+    assert detail["chart_url"].endswith(f"/songs/{song['slug']}/chart")
+
+    chart = db_client.get(f"{helpers.API}/songs/{song['slug']}/chart")
+    assert chart.status_code == 200, chart.text
+    assert chart.json()["format"] == "ffchart"
+    assert len(chart.json()["notes"]) == 1
+
+
+def test_draft_chart_is_hidden_from_the_public_endpoint(
+    db_client, db_session, admin_user
+):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+
+    # Draft: 404 for anonymous and for a normal player, 200 for the admin.
+    assert db_client.get(f"{helpers.API}/songs/{song['slug']}/chart").status_code == 404
+    assert (
+        db_client.get(
+            f"{helpers.API}/songs/{song['slug']}/chart",
+            headers=_admin_headers(admin_user),
+        ).status_code
+        == 200
+    )
+
+
+def test_song_without_chart_has_no_chart_url(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])
+
+    detail = db_client.get(f"{helpers.API}/songs/{song['slug']}").json()
+    assert detail["chart_url"] is None
+    assert detail["chart_revision"] == 0
+    assert db_client.get(f"{helpers.API}/songs/{song['slug']}/chart").status_code == 404
+
+
+def test_admin_chart_without_a_chart_is_404(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    response = db_client.get(_chart_url(song["id"]), headers=_admin_headers(admin_user))
+    assert response.status_code == 404
+    assert "Chart" in response.json()["detail"]
+
+
+def test_chart_requires_admin(db_client, db_session, user_account):
+    response = db_client.get(
+        _chart_url("00000000-0000-0000-0000-000000000000"),
+        headers=user_account["headers"],
+    )
+    assert response.status_code == 403

@@ -1,6 +1,20 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <cmath>
+
+/** Guitar technique of one tablature note (docs/TAB_NOTATION.md).
+    Only the first-version techniques exist here; palm mute, vibrato,
+    harmonics and tapping are deliberately absent until a later revision.
+*/
+enum class TabTechnique
+{
+    none,
+    hammerOn,
+    pullOff,
+    slide,
+    dead
+};
 
 struct TabNote
 {
@@ -13,10 +27,21 @@ struct TabNote
     int fret = 0;
 
     // A dead/muted note (Guitar Pro "X"): the chart has an attack but no
-    // pitched note. MIDI velocity 1 is reserved as the marker; every real note
-    // is >= 2. The tablature draws X and scoring matches this note by timing
-    // only, without requiring ``midiNote``.
+    // pitched note. It stays in the tablature and in the MIDI backing, but it
+    // is never a scoring target (see isScoringNote()) — the game skips it, it
+    // cannot break a combo and it is not counted in notes_total / accuracy.
     bool isMuted = false;
+
+    // Chart technique. ``hammerOn`` / ``pullOff`` are written on the target
+    // note only, exactly like Guitar Pro; ``slide`` connects this note with
+    // the next chart note of the same string (or draws the short variant when
+    // there is no destination).
+    TabTechnique technique = TabTechnique::none;
+
+    // Slide details: the destination fret when the chart stores one (-1 when
+    // the slide is open-ended) and the visual direction.
+    int slideTargetFret = -1;
+    bool slideUp = true;
 
     // Suggested fretting-hand finger: 0=open string, 1=index, 2=middle, 3=ring, 4=pinky.
     int finger = 0;
@@ -28,6 +53,9 @@ struct TabNote
     // the string up by this many semitones. 0 = a plain note. The value is the
     // peak upward bend found in the MIDI pitch-wheel data of the note, so a
     // half-step, a whole-step and a step-and-a-half bend all survive.
+    // A slide also fills this field with the distance to its destination so the
+    // existing pitch-ramp scoring accepts the destination by the end of the
+    // window; ``technique`` decides which glyph is drawn.
     double bendSemitones = 0.0;
 
     // How far into the note the bend reaches its target, in beats. Scoring
@@ -35,5 +63,25 @@ struct TabNote
     // bend was already at its peak when the note started (pre-bend).
     double bendReachBeats = 0.0;
 
-    bool hasBend() const noexcept { return bendSemitones >= 0.5; }
+    bool isSlide() const noexcept { return technique == TabTechnique::slide; }
+
+    bool isLegato() const noexcept
+    {
+        return technique == TabTechnique::hammerOn
+            || technique == TabTechnique::pullOff;
+    }
+
+    /** A pitched pitch-ramp (bend up or a slide in either direction). */
+    bool hasBend() const noexcept { return std::abs (bendSemitones) >= 0.5; }
+
+    /** Whether this note is a scoring target.
+
+        A dead note is chart decoration and audio only: excluding it here is
+        what keeps ``notes_total``, accuracy, combo, XP and personal bests
+        honest, and it is the single source of truth every counter uses.
+    */
+    bool isScoringNote() const noexcept
+    {
+        return ! isMuted && technique != TabTechnique::dead;
+    }
 };

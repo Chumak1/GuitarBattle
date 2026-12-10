@@ -28,7 +28,8 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | PATCH | `/auth/me` | `display_name?`, `username?`, `character_id?` (хотя бы одно поле в теле; `username` — 3–32 символа `[A-Za-z0-9_.-]`, приводится к нижнему регистру, 409 если занят; `character_id: null` снимает выбор, неизвестный id — 422 `Unknown character_id`, не принадлежащий игроку — 422 `Character is locked`) | профиль |
 | POST | `/auth/change-password` | Bearer, `current_password`, `new_password` | 204, без тела; старые токены инвалидируются |
 | GET | `/songs` | `search?`, `genre?`, `difficulty?`, `include_drafts?`, `limit`, `offset`; Bearer **опционально** | список опубликованных **без** песен со слотом Daily Challenge; у каждого элемента `readiness`, `preview_url` (`str \| null`, абсолютный URL), `is_published` (`bool`), аддитивные `is_test` (`bool` — опубликованная песня со списком тестировщиков) и `audio_mode` (`stems`/`instrumental`), а также `time_signature_numerator` / `time_signature_denominator`. Видимость: аноним — опубликованные без тестировщиков; с токеном — плюс свои test-песни (`song_access`); `include_drafts=1` **и** admin-JWT добавляет черновики. Токен без `include_drafts` у админа публичный каталог не расширяет. Некорректный/истёкший `Authorization` → **401** (клиент делает `/auth/refresh` и повторяет) |
-| GET | `/songs/{slug}` | Bearer **опционально** | детали + `version` + `files` + `assets` (`midi`, `stems{...}`, `instrumental`) + `readiness` + `preview_url` + `is_published` + `is_test` + `audio_mode` + размер такта; песня дня тоже резолвится (клиент качает ассеты без токена); черновик — только админу, test-песня — админу и её тестировщикам, архив — никому; остальным **404** (не 403). Битый токен → 401 |
+| GET | `/songs/{slug}` | Bearer **опционально** | детали + `version` + `files` + `assets` (`midi`, `stems{...}`, `instrumental`) + `readiness` + `preview_url` + `is_published` + `is_test` + `audio_mode` + размер такта; аддитивно `chart_url` (`str \| null`, абсолютный URL чарта) и `chart_revision` (`int`, 0 — чарта нет); песня дня тоже резолвится (клиент качает ассеты без токена); черновик — только админу, test-песня — админу и её тестировщикам, архив — никому; остальным **404** (не 403). Битый токен → 401 |
+| GET | `/songs/{slug}/chart` | Bearer **опционально** | документ `ffchart` (`format`, `revision`, `source`, `tuning`, `capo`, `tempo`, `time_signature`, `tempo_changes`, `time_signature_changes`, `notes[]`); та же видимость, что у деталей и скачивания: черновик — админу, test — тестировщикам, архив — никому, остальным **404**; нет чарта → 404 `Chart not found` (клиент откатывается на разбор MIDI) |
 | GET | `/songs/{slug}/files/{file_id}/download` | Bearer **опционально** | MIDI/MP3; роли `midi`, `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview`; файлы черновика — только админу, файлы test-песни — админу и тестировщикам; остальным 404. Битый токен → 401 |
 | GET | `/characters` | Bearer **опционально** | **голый JSON-массив** `[{id: int, name: str, sheet_url: str, unlocked: bool, unlock_campaign_id: UUID\|null, unlock_campaign_name: str\|null, unlock_condition: str\|null}]`, отсортирован по `name`; пустой список допустим. `id` — целочисленный `ui_characters.public_id`, `sheet_url` — origin-relative `/media/characters/<uuid>.png`. Без токена `unlocked=true` только у стартовых персонажей (`is_starter`); с токеном — у стартовых и выданных (`user_characters`). `unlock_condition` — текст админа или `Complete <campaign name>`; `null`, если башня не выдаёт персонажа. Поля аддитивные: старый сервер их не присылает, клиент считает всех разблокированными |
 | GET | `/admin/songs` | Bearer admin, `search?`, `published?`, `archived?`, `limit`, `offset` | черновики и опубликованные; у каждой песни `daily_weekday`, `audio_mode`, аддитивные `status` (`draft`/`test`/`published`), `is_test`, `access_count` (`access_users` в списке `null`) |
@@ -48,7 +49,10 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | POST | `/admin/songs/{id}/publish` | Bearer admin | публикация |
 | POST | `/admin/songs/{id}/unpublish` | Bearer admin | снятие с публикации |
 | DELETE | `/admin/songs/{id}` | Bearer admin | 204 |
-| POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file`; MIDI `.mid`/`.midi` **или** Guitar Pro `.gp3`/`.gp4`/`.gp5`/`.gp`/`.gp7` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив; Guitar Pro конвертируется в Standard MIDI до сохранения, `.gpx` → 415, битый/пустой GP → 422 |
+| POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file`; MIDI `.mid`/`.midi` **или** Guitar Pro `.gp3`/`.gp4`/`.gp5`/`.gp`/`.gp7` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив; Guitar Pro парсится в чарт + MIDI (чарт `revision=1`, `source=guitar_pro`), MIDI-загрузка сеет чарт с авто-струнами/ладами (`source=midi`); `.gpx` → 415, битый/пустой GP → 422 |
+| GET | `/admin/songs/{id}/chart` | Bearer admin | `{song_id, revision, source, song_version, updated_at, chart}`; 404 `Chart has not been created yet`, если чарта нет |
+| PUT | `/admin/songs/{id}/chart` | Bearer admin, тело — документ `ffchart` (без `revision`/`source`: их назначает сервер) | валидация (струны 0..5, лады 0..36, `duration_beats > 0`, известная техника, размер такта), запись, `revision += 1`, `Song.version += 1`, MIDI перегенерируется из чарта (прежний файл — в архив); 422 с полем, 404 неизвестная песня |
+| POST | `/admin/songs/{id}/chart/seed?overwrite=false` | Bearer admin | чарт из активного MIDI: детерминированное отображение «минимальный лад, разные струны в аккорде», ничего не теряется, техники `none`; 409 если чарт уже есть и `overwrite` не задан; 404 без MIDI; 422 пустой MIDI |
 | POST | `/admin/songs/{id}/files/audio/{role}` | Bearer admin, multipart `file`; `role`: `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview` | новый `SongFile`, активный; прежние версии роли — архив. `instrumental` — один MP3 «всё вместе» для `audio_mode=instrumental`; `preview` — полный микс, не влияет на `readiness`/публикацию и не меняет `Song.version` |
 | DELETE | `/admin/songs/{id}/files/preview` | Bearer admin | 204, идемпотентно; удаляет все версии preview (файлы и строки), `Song.version` не меняется |
 | DELETE | `/admin/songs/{id}/files/{role}` | Bearer admin; `role`: `midi`, `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview` | 204, **идемпотентно**; удаляет **все** версии роли, строки `song_files` и файлы после коммита; для `midi` также `song_midi_analyses`/`song_midi_notes`/`song_midi_tempo_changes`. `Song.version` +1 для gameplay-ролей (не для preview). Неизвестная песня → 404, неизвестная роль → 422. `is_published` не меняется: песня без MIDI остаётся опубликованной, `is_playable=false` |
@@ -1537,7 +1541,90 @@ PCM-чанками. Клиент — `Source/Audio/VoiceChat.*`, кнопка **
   (GP5: point/12, GPIF: offset/100).
 - **Мёртвая нота:** note-on с `velocity = 1` на её ладовой высоте. Velocity 1
   зарезервирована; все обычные ноты сервер ограничивает `>= 2`. Клиент
-  (`MidiParser`) ставит `TabNote::isMuted`, табулатура рисует `X`, а scoring
-  (`GameplayEngine::evaluateNote(..., muted=true)`, practice и duel) проверяет
-  только тайминг. GP5 `NoteType.dead` и GPIF `Property name="Muted"` дают этот
-  маркер; изгиб у мёртвой ноты не пишется.
+  (`MidiParser`) ставит `TabNote::isMuted`, табулатура рисует `X`. **В скоринге
+  мёртвая нота не участвует вообще** (см. раздел «Чарт песни»): курсор цели её
+  пропускает, в `notes_total`/accuracy/combo/XP она не входит. GP5
+  `NoteType.dead` и GPIF `Property name="Muted"` дают этот маркер; изгиб у
+  мёртвой ноты не пишется.
+
+## Чарт песни: табы, техники и скоринг (миграция `0042_song_charts`)
+
+Чарт (`ffchart`) — источник истины для табулатуры, техник и скоринга; MIDI
+остаётся аудио-бэкенгом. Спецификации: `docs/SONG_CHART.md` (формат) и
+`docs/TAB_NOTATION.md` (глифы и семантика).
+
+Хранение: `song_charts(song_id PK FK CASCADE, revision, source, data JSONB,
+created_at, updated_at)`. Одна строка на песню. `revision` увеличивается на
+каждом сохранении и дублируется в `data["revision"]`; `source` —
+`guitar_pro` / `midi` / `manual`. Схема — `app/schemas/song_chart.py`
+(Pydantic, `extra="forbid"`), сервис — `app/services/song_chart.py`.
+
+Формат (полностью в `docs/SONG_CHART.md`):
+
+- `string` 0 = высокая E … 5 = низкая E (порядок Guitar Pro); `TabNote::stringIndex`
+  в клиенте наоборот (0 = низкая E), поэтому `TabChart.h` конвертирует `5 - string`.
+- `fret` — написанный лад, в том числе у dead note (X рисуется вместо цифры).
+- `technique`: `none`, `hammer_on`, `pull_off`, `slide`, `dead`. H/P стоит только
+  на **целевой** ноте. `slide_direction` (`up`/`down`) и `slide_target_fret`
+  (`int|null`) — только для слайда.
+- `bend_semitones` / `bend_reach_beats` — прежняя семантика изгиба; слайд с
+  целью заполняет `bend_semitones` интервалом до неё, чтобы клиентский
+  pitch-ramp скоринг принял конечную ноту к концу окна.
+- `revision` в теле `PUT` игнорируется: ревизию и `source` назначает сервер.
+
+Импорт Guitar Pro (GP3/4/5 через PyGuitarPro; GP7/8 — ZIP + `Content/score.gpif`):
+
+- GP5: `note.string` (1 = высокая E), `note.value`, `note.effect.hammer`,
+  `note.effect.slides`, `NoteType.dead`, `track.strings`, `track.offset` (капо).
+- GPIF: `String`/`Fret`/`Midi`/`Muted`, `HopoOrigin`/`HopoDestination`
+  (или `HammerPull` с `Origin`/`Destination`), `Slide` с битовыми флагами
+  (1 shift, 2 legato, 4 out down, 8 out up, 16 in from below, 32 in from above),
+  `Tuning`, `CapoFret`.
+- Направление H/P и цель слайда выводятся из соседней ноты на той же струне
+  (`_resolve_techniques`), поэтому поддерживаются обе кодировки флага.
+- MIDI рендер: H/P — легато, атака целевой ноты в её время; слайд — ramp
+  pitch wheel от 0 до интервала (в т.ч. вниз); dead — velocity 1; изгиб — как
+  раньше (RPN 0,0, диапазон 2 полутона).
+- `.gpx` (Guitar Pro 6) по-прежнему 415.
+
+MIDI-загрузка: сервер парсит файл и создаёт базовый чарт (струна/лад
+детерминированно, техники `none`). Те же действия: `POST .../chart/seed`, а
+также первое `POST .../files/{id}/analyze`, если чарта ещё нет. Существующий
+чарт (возможно, с ручными техниками) никогда не перезаписывается автоматически;
+для этого есть `seed?overwrite=true`.
+
+**Скоринг.** Чарт, а не MIDI, решает, какие ноты считать:
+
+- `hammer_on` / `pull_off`: целевая высота в момент целевой ноты; атака может
+  быть мягче щипка (клиент разрешает H/P без полного подтверждения щипка).
+- `slide`: исходная высота в начале, целевая — к концу окна слайда.
+- `dead`: **никогда не цель скоринга**. Остаётся в чарте и в MIDI (звучит), но
+  не входит в `notes_total`, `notes_played`, accuracy, perfect/good/miss,
+  combo, score, XP, личные рекорды и рейтинг; курсор цели её пропускает,
+  practice проходит мимо без ожидания атаки, дуэль/онлайн не считают её ни
+  одному игроку. `completion_percent` делится только на скоринговые ноты,
+  иначе 100% недостижимы.
+
+Клиент: `Source/Midi/TabChart.h` парсит чарт в `TabNote` (техники, слайд,
+X, bend), `MainComponentNetwork.cpp` качает `chart_url` в
+`OnlineSongs/<slug>/chart.json` и кэширует по ключу `<song version>:<chart revision>`
+в `chart_version.txt`; `loadSongMidi()` предпочитает чарт и откатывается на
+разбор MIDI, если чарта нет или он битый. `TablatureComponent` рисует
+H/P/слайд/X по `docs/TAB_NOTATION.md`.
+
+Дуэли (миграция `0043_duel_dead_notes`): `duel_matches.dead_note_indices`
+(JSONB, default `[]`) хранит индексы dead note, замороженные вместе с
+`note_times_ms` (из анализа MIDI, velocity 1). Пространство индексов не
+меняется (`note_count` по-прежнему включает dead note), поэтому `note_index`
+в событиях клиента сохраняет смысл, а старые матчи работают с пустым
+default. `_resolve_notes` пропускает эти индексы: ни обмена, ни мисса, ни
+разрыва комбо, ни урона ни одному игроку. Клиент их тоже не отправляет:
+курсор цели их пропускает.
+
+Админка: кнопка «ТАБЫ» в строке песни и в редакторе песни открывает
+`app/static/admin/admin-tab-editor.js` (SVG, vanilla JS): 6 струн, такты по
+размеру, добавление/удаление/перетаскивание нот по сетке 1/16, лад,
+длительность, панель техник (none/H/P/slide up/slide down/dead), сохранение
+через `PUT` с показом новой ревизии и версии песни. Для песни без чарта
+предлагается «Создать из MIDI».
+

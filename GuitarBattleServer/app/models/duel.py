@@ -99,6 +99,14 @@ class DuelMatch(Base):
     #: ``NULL`` means the song has no analysed MIDI: the server then validates
     #: only the index range and a broad match window (legacy behaviour).
     note_times_ms: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
+    #: Chart indices of dead notes (Guitar Pro X), frozen with the match. They
+    #: are skipped during resolution: a dead note never becomes an exchange, a
+    #: miss or a combo break for either side. The client also skips them, so
+    #: the index space (and therefore ``note_index`` in submissions) is
+    #: unchanged and old matches keep working with the empty default.
+    dead_note_indices: Mapped[list[int]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
     #: First chart note that has not been resolved yet. Resolution is strictly
     #: in chart order, independently of the order events arrive in.
     next_note_index: Mapped[int] = mapped_column(

@@ -494,9 +494,6 @@ public:
                         (int) std::lround(sampleRate * 0.045);
 
                     bool scoreReady = false;
-                    // A dead-note attack is valid even when the detector finds
-                    // no stable pitch: the note has no pitch target.
-                    bool mutedScoreReady = false;
                     double scorePitch = pitch;
                     std::uint64_t scoreOnset = detectedOnsetSample;
 
@@ -544,11 +541,12 @@ public:
                         }
                     }
 
-                    // A dead/muted target is scored by timing only. A dead note
-                    // is a percussive attack and may not produce a stable pitch,
-                    // so an accepted pluck is enough to let it reach the normal
-                    // scoring path; evaluateNote() then ignores the pitch check.
-                    if (! scoreReady && onset && pluckAccepted && ! tunerActive)
+                    // A legato target (hammer-on / pull-off) is fretted, not
+                    // picked: the attack is much softer than a picked note, so
+                    // the pluck confirmation can reject a real hammer. A
+                    // detected onset with a valid level is enough for H/P; the
+                    // pitch and timing checks still apply afterwards.
+                    if (! scoreReady && onset && ! tunerActive && noteLevelValid)
                     {
                         const int targetIndex =
                             owner.gameSession.getTargetNoteIndex();
@@ -557,14 +555,19 @@ public:
 
                         if (targetIndex >= 0
                             && targetIndex < static_cast<int>(chartNotes.size())
-                            && chartNotes[static_cast<size_t>(targetIndex)].isMuted)
+                            && chartNotes[static_cast<size_t>(targetIndex)].isLegato())
                         {
                             scoreReady = true;
-                            mutedScoreReady = true;
                             scorePitch = pitch;
                             scoreOnset = detectedOnsetSample;
                         }
                     }
+
+                    // A dead/muted note is chart decoration and audio only: it
+                    // is never a scoring target, so it must not reach this path.
+                    // GameSession::advanceTargetIndex() and setTargetNoteIndex()
+                    // already skip every non-scoring note, and the checks below
+                    // keep a stale cached target from being scored anyway.
 
                     // The chart timeline is the render timeline, but the
                     // player hears it one output latency later. Subtract the
@@ -620,7 +623,7 @@ public:
                         }
                     }
 
-                    if ((noteLevelValid || mutedScoreReady)
+                    if (noteLevelValid
                         && (onset || tunerUsable || scoreReady)
                         && displayAccepted)
                     {
@@ -842,6 +845,7 @@ public:
                                                 const auto& bendNote =
                                                     owner.gameSession.getMidiNotes()[
                                                         static_cast<size_t>(pendingBendIndex)];
+                                                const bool bendIsSlide = bendNote.isSlide();
                                                 const int bendTargetMidi = juce::jlimit(
                                                     0, 127,
                                                     bendNote.midiNote
@@ -870,12 +874,12 @@ public:
                                                 owner.gameSession.setTargetHit(true);
                                                 owner.gameSession.setLastHitSample(bendSample);
 
-                                                juce::MessageManager::callAsync([this, newScore]
+                                                juce::MessageManager::callAsync([this, newScore, bendIsSlide]
                                                 {
                                                     owner.gameSessionLabel.setText(
                                                         juce::String(newScore),
                                                         juce::dontSendNotification);
-                                                    owner.showHitFeedback("BEND HIT", 1);
+                                                    owner.showHitFeedback(bendIsSlide ? "SLIDE HIT" : "BEND HIT", 1);
                                                 });
 
                                                 owner.advanceTarget();
@@ -1068,12 +1072,16 @@ public:
                                         {
                                             const int targetIndex = currentTargetIndex + chordOffset;
                                             const auto& chordNote = midiNotes[static_cast<size_t>(targetIndex)];
+
+                                            // Dead notes are not scoring targets: a chord may
+                                            // contain one at the same beat, but it is skipped
+                                            // (no hit, no miss, no combo effect).
+                                            if (! chordNote.isScoringNote())
+                                                continue;
+
                                             const int targetMidi = chordNote.midiNote;
-                                            // A dead chord note has no pitch to
-                                            // detect; the chord attack alone is
-                                            // enough and the timing window decides.
-                                            const bool noteWasDetected = chordNote.isMuted
-                                                || std::find(chordDetectedNotes.begin(), chordDetectedNotes.end(), targetMidi)
+                                            const bool noteWasDetected =
+                                                std::find(chordDetectedNotes.begin(), chordDetectedNotes.end(), targetMidi)
                                                     != chordDetectedNotes.end();
                                             if (!owner.gameSession.resolveTarget(targetIndex))
                                                 continue;
@@ -1085,7 +1093,7 @@ public:
                                                     targetMidi, targetMidi, targetFrequency, chordTimingErrorMs,
                                                     owner.difficulty, owner.speedPercent,
                                                     owner.songLevel.load(std::memory_order_relaxed),
-                                                    chordNote.isMuted);
+                                                    false);
 
                                                 owner.onDuelNoteResolved(
                                                     targetIndex,
@@ -1144,17 +1152,16 @@ public:
                                         && ! target.isMuted
                                         && target.bendReachBeats <= 0.01;
 
-                                    // A dead note has no pitch target: the
-                                    // detected pitch (or the written one when
-                                    // none was found) is only a placeholder.
-                                    const int matchMidi = target.isMuted
-                                        ? targetMidi
-                                        : (preBend
-                                            ? juce::jlimit(
-                                                0, 127,
-                                                targetMidi
-                                                    + juce::roundToInt(target.bendSemitones))
-                                            : targetMidi);
+                                    // A dead note has no pitch target, but it is
+                                    // never a scoring target either: the cursor
+                                    // has already skipped it, so every note that
+                                    // arrives here must match its pitch.
+                                    const int matchMidi = preBend
+                                        ? juce::jlimit(
+                                            0, 127,
+                                            targetMidi
+                                                + juce::roundToInt(target.bendSemitones))
+                                        : targetMidi;
 
                                     const int detectedMidi =
                                         owner.pitchDetector.frequencyToMidi(
@@ -1195,7 +1202,7 @@ public:
                                             owner.difficulty,
                                             owner.speedPercent,
                                             owner.songLevel.load(std::memory_order_relaxed),
-                                            target.isMuted);
+                                            false);
 
                                     const bool correctPitch =
                                         noteEvaluation.correctPitch;
@@ -1319,9 +1326,10 @@ public:
                                             pendingBendDeadlineSample = scoreOnset
                                                 + static_cast<std::uint64_t>(sampleRate * 0.9);
 
-                                            juce::MessageManager::callAsync([this]
+                                            const bool slideNote = target.isSlide();
+                                            juce::MessageManager::callAsync([this, slideNote]
                                             {
-                                                owner.showHitFeedback("BEND UP", 3);
+                                                owner.showHitFeedback(slideNote ? "SLIDE" : "BEND UP", 3);
                                             });
                                         }
                                         else if (owner.gameSession.resolveTarget(

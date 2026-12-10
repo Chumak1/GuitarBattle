@@ -4,11 +4,16 @@ The frozen ``duel_matches.note_times_ms`` must follow the tempo the stems were
 recorded at, even when the MIDI has no ``set_tempo`` meta event. These tests
 exercise ``duel_service.load_chart`` directly: the public duel contract does
 not expose the chart, so only the frozen timings are asserted here.
+
+The last test covers dead notes: they are frozen with the match and skipped
+during resolution, so a dead note never becomes a miss or a combo break.
 """
 from __future__ import annotations
 
+import io
 from uuid import UUID
 
+import mido
 import pytest
 from sqlalchemy import select
 
@@ -73,7 +78,7 @@ def test_chart_uses_song_bpm_when_midi_has_no_tempo_event(
     assert analysis["bpm"] == pytest.approx(70.0)
     assert analysis["notes"][0]["start_seconds"] == pytest.approx(7.9542857, rel=1e-6)
 
-    note_count, times = load_chart(db_session, _song_row(db_session, song["id"]))
+    note_count, times, dead = load_chart(db_session, _song_row(db_session, song["id"]))
 
     assert note_count == 1
     assert times == [7954]
@@ -116,7 +121,7 @@ def test_legacy_analysis_frozen_at_120_bpm_is_retimed_from_the_file(
         note.duration_seconds = 1.0
     db_session.commit()
 
-    note_count, times = load_chart(db_session, _song_row(db_session, song["id"]))
+    note_count, times, dead = load_chart(db_session, _song_row(db_session, song["id"]))
 
     assert note_count == 1
     assert times == [7954]
@@ -139,7 +144,7 @@ def test_explicit_tempo_event_wins_over_song_bpm(db_client, admin_user, db_sessi
     )
     _upload_and_analyse(db_client, admin_user["headers"], song["id"], midi)
 
-    note_count, times = load_chart(db_session, _song_row(db_session, song["id"]))
+    note_count, times, dead = load_chart(db_session, _song_row(db_session, song["id"]))
 
     assert note_count == 1
     assert times == [250]
@@ -187,9 +192,99 @@ def test_missing_midi_file_falls_back_to_saved_analysis(
     song_file.object_key = "missing/does-not-exist.mid"
     db_session.commit()
 
-    note_count, times = load_chart(db_session, _song_row(db_session, song["id"]))
+    note_count, times, dead = load_chart(db_session, _song_row(db_session, song["id"]))
 
     # The saved analysis is used instead of crashing or dropping the chart to
     # the synthetic timing windows.
     assert note_count == 1
     assert times == [4640]
+
+
+def _midi_with_dead_note() -> bytes:
+    """Three attacks: A (plain), B (dead, velocity 1), C (plain)."""
+    midi = mido.MidiFile(type=0, ticks_per_beat=480)
+    track = mido.MidiTrack()
+    midi.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120), time=0))
+    for index, (note, velocity) in enumerate(((64, 100), (62, 1), (67, 100))):
+        track.append(mido.Message("note_on", note=note, velocity=velocity, time=0))
+        track.append(
+            mido.Message("note_off", note=note, velocity=0, time=480 if index < 2 else 0)
+        )
+    buffer = io.BytesIO()
+    midi.save(file=buffer)
+    return buffer.getvalue()
+
+
+def test_dead_notes_are_frozen_and_skipped_by_duels(
+    db_client, admin_user, user_account, db_session
+):
+    """A dead note is never an exchange, a miss or a combo break for either side.
+
+    The index space is unchanged (the client keeps using chart indices), so the
+    freed index simply moves the duel cursor forward.
+    """
+    song = helpers.create_song(db_client, admin_user["headers"])
+    analysis = _upload_and_analyse(
+        db_client,
+        admin_user["headers"],
+        song["id"],
+        _midi_with_dead_note(),
+    )
+    assert analysis["note_count"] == 3
+    helpers.publish_song(db_client, admin_user["headers"], song["id"])
+
+    note_count, times, dead = load_chart(
+        db_session, _song_row(db_session, song["id"])
+    )
+    assert note_count == 3
+    assert dead == [1]
+    assert times[1] == 500  # the dead note still owns its slot in time
+
+    match = db_client.post(
+        f"{API}/duels",
+        json={"song_id": song["id"], "mode": "bot", "bot_level": "easy"},
+        headers=user_account["headers"],
+    )
+    assert match.status_code == 201, match.text
+    match_id = match.json()["match_id"]
+    assert match.json()["note_count"] == 3
+
+    ready = db_client.post(
+        f"{API}/duels/{match_id}/ready", headers=user_account["headers"]
+    )
+    assert ready.status_code == 200, ready.text
+
+    # Move the match start into the past so every chart window is open.
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.duel import DuelMatch
+
+    match_row = db_session.get(DuelMatch, UUID(match_id))
+    assert match_row is not None
+    assert list(match_row.dead_note_indices) == [1]
+    match_row.started_at = datetime.now(timezone.utc) - timedelta(seconds=2)
+    db_session.commit()
+
+    response = db_client.post(
+        f"{API}/duels/{match_id}/events",
+        json={
+            "events": [
+                {"note_index": 0, "quality": "perfect"},
+                {"note_index": 2, "quality": "perfect"},
+            ]
+        },
+        headers=user_account["headers"],
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["accepted"] == [0, 2], body
+    assert body["rejected"] == []
+
+    human = next(
+        item for item in body["match"]["participants"] if not item["is_bot"]
+    )
+    # Two resolved notes, no miss for the skipped dead note.
+    assert human["notes"] == 2
+    assert human["miss"] == 0
+    assert body["match"]["next_note_index"] == 3

@@ -153,10 +153,15 @@ def _song_fallback_bpm(song: Song) -> float | None:
     return bpm if bpm > 0 else None
 
 
-def _analysis_note_times(db: Session, song_file_id: UUID) -> list[int]:
-    """Note offsets (ms) of the saved MIDI analysis, in chart order."""
-    starts = db.scalars(
-        select(SongMidiNote.start_seconds)
+def _analysis_note_rows(db: Session, song_file_id: UUID) -> list[tuple[float, int]]:
+    """``(start_seconds, velocity)`` of the saved MIDI analysis, chart order.
+
+    Velocity 1 is the reserved dead-note marker (see ``guitar_pro`` and
+    ``docs/TAB_NOTATION.md``), so the pair is enough to freeze both the note
+    offsets and the set of dead indices.
+    """
+    rows = db.execute(
+        select(SongMidiNote.start_seconds, SongMidiNote.velocity)
         .where(SongMidiNote.song_file_id == song_file_id)
         .order_by(
             SongMidiNote.start_tick,
@@ -165,17 +170,15 @@ def _analysis_note_times(db: Session, song_file_id: UUID) -> list[int]:
             SongMidiNote.midi_note,
             SongMidiNote.id,
         )
+        .limit(MAX_NOTE_COUNT)
     ).all()
-    return [
-        max(0, int(round(float(value) * 1000.0)))
-        for value in starts[:MAX_NOTE_COUNT]
-    ]
+    return [(float(start), int(velocity or 0)) for start, velocity in rows]
 
 
 def _reparsed_note_times(
     song_file: SongFile, fallback_bpm: float
-) -> list[int] | None:
-    """Note offsets (ms) of the stored MIDI, parsed with ``fallback_bpm``.
+) -> list[tuple[float, int]] | None:
+    """``(start_seconds, velocity)`` of the stored MIDI, parsed with ``fallback_bpm``.
 
     The saved analysis is not enough here: it cannot say whether the file
     contained a ``set_tempo`` event, because the parser silently applies the
@@ -206,19 +209,27 @@ def _reparsed_note_times(
             exc_info=True,
         )
         return None
-    times = [
-        max(0, int(round(float(note["start_seconds"]) * 1000.0)))
+    rows = [
+        (float(note["start_seconds"]), int(note["velocity"] or 0))
         for note in parsed["notes"][:MAX_NOTE_COUNT]
     ]
-    return times or None
+    return rows or None
 
 
-def load_chart(db: Session, song: Song) -> tuple[int, list[int] | None]:
-    """Freeze the chart of a song into ``(note_count, note_times_ms)``.
+def load_chart(
+    db: Session, song: Song
+) -> tuple[int, list[int] | None, list[int]]:
+    """Freeze the chart of a song into ``(note_count, note_times_ms, dead_indices)``.
 
     The active MIDI analysis is the authoritative chart. Its note offsets are
     copied into the match, so re-uploading or re-analysing the song later can
     never move the notes of a match that is already running.
+
+    ``dead_indices`` are the positions of dead notes (MIDI velocity 1, the
+    reserved marker). They are skipped during resolution: a dead note is chart
+    decoration and audio only, so it must not become a miss or a combo break for
+    either duellist. The index space itself is unchanged, so ``note_index`` in
+    client submissions keeps its meaning.
 
     The analysis stores seconds computed at parse time. A MIDI exported
     without a ``set_tempo`` meta event is parsed at the MIDI default of 120
@@ -249,22 +260,30 @@ def load_chart(db: Session, song: Song) -> tuple[int, list[int] | None]:
             )
         )
         if analysis is not None and int(analysis.note_count or 0) > 0:
-            times = _analysis_note_times(db, midi_file.id)
+            rows = _analysis_note_rows(db, midi_file.id)
             fallback_bpm = _song_fallback_bpm(song)
             if (
                 fallback_bpm is not None
-                and times
+                and rows
                 and abs(float(analysis.bpm) - fallback_bpm) >= 0.01
             ):
                 reparsed = _reparsed_note_times(midi_file, fallback_bpm)
                 if reparsed is not None:
-                    times = reparsed
-            if times:
-                return len(times), times
+                    rows = reparsed
+            if rows:
+                times = [
+                    max(0, int(round(start * 1000.0))) for start, _velocity in rows
+                ]
+                dead = [
+                    index
+                    for index, (_start, velocity) in enumerate(rows)
+                    if velocity <= 1
+                ]
+                return len(times), times, dead
 
     duration = max(15, min(600, int(song.duration_seconds or 60)))
     count = max(1, min(MAX_NOTE_COUNT, duration * 2))
-    return count, None
+    return count, None, []
 
 
 # ---------------------------------------------------------------------------
@@ -722,7 +741,7 @@ def create_match(
     if mode != "bot" and not song_is_public(db, song):
         raise DuelError(422, "song_not_published", "Song is not published")
 
-    note_count, note_times = load_chart(db, song)
+    note_count, note_times, dead_note_indices = load_chart(db, song)
     seed = secrets.randbits(32)
     messages: list[dict[str, Any]] = []
 
@@ -738,6 +757,7 @@ def create_match(
             seed=seed,
             note_count=note_count,
             note_times_ms=note_times,
+            dead_note_indices=dead_note_indices,
             created_at=now,
             updated_at=now,
         )
@@ -787,6 +807,7 @@ def create_match(
                 seed=seed,
                 note_count=note_count,
                 note_times_ms=note_times,
+                dead_note_indices=dead_note_indices,
                 created_at=now,
                 updated_at=now,
             )
@@ -1040,8 +1061,23 @@ def _resolve_notes(
 
     exchanges: list[dict[str, Any]] = []
 
+    # Dead notes (Guitar Pro X) are chart decoration and audio only: they never
+    # become an exchange, a miss or a combo break for either side. The index
+    # space is unchanged, so the freed index simply moves the cursor forward.
+    dead_indices: set[int] = set()
+    for value in match.dead_note_indices or []:
+        try:
+            dead_indices.add(int(value))
+        except (TypeError, ValueError):
+            continue
+
     index = int(match.next_note_index)
     while index < int(match.note_count):
+        if index in dead_indices:
+            match.next_note_index = index + 1
+            index += 1
+            continue
+
         player_quality = events.get(("player", index))
         opponent_quality = events.get(("opponent", index))
 

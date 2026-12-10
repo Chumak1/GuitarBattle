@@ -240,6 +240,7 @@
 		D3A938AB11303338CC78FAAE /* GameplayEngine.cpp */ /* GameplayEngine.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = GameplayEngine.cpp; path = ../../Source/Gameplay/GameplayEngine.cpp; sourceTree = SOURCE_ROOT; };
 		D3ED8121D0DB872C35129690 /* include_juce_core.mm */ /* include_juce_core.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = include_juce_core.mm; path = ../../JuceLibraryCode/include_juce_core.mm; sourceTree = SOURCE_ROOT; };
 		D7DB96C1524F40369EF379C7 /* include_juce_core_CompilationTime.cpp */ /* include_juce_core_CompilationTime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = include_juce_core_CompilationTime.cpp; path = ../../JuceLibraryCode/include_juce_core_CompilationTime.cpp; sourceTree = SOURCE_ROOT; };
+		D8FD1B05AB0E51D62748CB34 /* TabChart.h */ /* TabChart.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = TabChart.h; path = ../../Source/Midi/TabChart.h; sourceTree = SOURCE_ROOT; };
 		D91ABA3EFACD4C93DA05605A /* SectionSidebar.h */ /* SectionSidebar.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = SectionSidebar.h; path = ../../Source/UI/SectionSidebar.h; sourceTree = SOURCE_ROOT; };
 		D96F53C875763767F564A173 /* Info-App.plist */ /* Info-App.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info-App.plist"; path = "Info-App.plist"; sourceTree = SOURCE_ROOT; };
 		D9C1CEC16C675CEFF7B66686 /* GuitarInputMonitor.cpp */ /* GuitarInputMonitor.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = GuitarInputMonitor.cpp; path = ../../Source/UI/GuitarInputMonitor.cpp; sourceTree = SOURCE_ROOT; };
@@ -554,6 +555,7 @@
 				E26CC25B5594018810F5C224,
 				1310E3CE22EF5D3748BFC454,
 				EB23B6DD6B2DFB41BEF54142,
+				D8FD1B05AB0E51D62748CB34,
 			);
 			name = Midi;
 			sourceTree = "<group>";

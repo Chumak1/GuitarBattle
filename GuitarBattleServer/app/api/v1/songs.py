@@ -9,7 +9,9 @@ from app.api.v1.auth import get_song_read_user
 from app.config import settings
 from app.database import get_db
 from app.models.song import Song, SongFile
+from app.models.song_chart import SongChart
 from app.models.user import User
+from app.schemas.song_chart import ChartDocument
 from app.schemas.songs import (
     SongAssetsResponse,
     SongDetailResponse,
@@ -237,7 +239,51 @@ def get_song(
         if role in files_by_role
     ]
     result.assets = _public_assets(song, files_by_role)
+
+    # Chart (additive): the tablature/technique source of truth. A song without
+    # one keeps working through the MIDI fallback, so this never fails a detail
+    # lookup.
+    chart = db.scalar(select(SongChart).where(SongChart.song_id == song.id))
+    if chart is not None:
+        result.chart_revision = chart.revision
+        result.chart_url = str(
+            request.url_for("get_song_chart", slug=song.slug)
+        )
     return result
+
+
+@router.get(
+    "/{slug}/chart",
+    response_model=ChartDocument,
+    summary="Get the annotated chart of a published song",
+)
+def get_song_chart(
+    slug: str,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_song_read_user),
+) -> ChartDocument:
+    """Return the ``ffchart`` document the client renders and scores from.
+
+    Visibility matches the detail and download routes exactly: drafts are
+    admin-only, a published test song is visible to its testers, an archived
+    song is invisible to everybody, and anything else answers **404** (never
+    403). A song without a chart also answers 404 ``Chart not found``; the
+    client then falls back to the MIDI parsing it has always used.
+    """
+    song = db.scalar(
+        select(Song).where(
+            Song.slug == slug,
+            Song.archived_at.is_(None),
+        )
+    )
+    if song is None or not song_is_visible(db, song, current_user):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    chart = db.scalar(select(SongChart).where(SongChart.song_id == song.id))
+    if chart is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chart not found")
+
+    return ChartDocument.model_validate(chart.data)
 
 
 @router.get(

@@ -625,6 +625,9 @@
             <button type="button" class="action-btn" data-action="files" title="Файлы" aria-label="Файлы">
               <i class="bi bi-folder2-open"></i>
             </button>
+            <button type="button" class="action-btn" data-action="chart" title="Табы и техники" aria-label="Редактор табов">
+              <i class="bi bi-music-note-beamed"></i>
+            </button>
             ${publishButton}
             <button type="button" class="action-btn" data-action="edit" title="Редактировать" aria-label="Редактировать">
               <i class="bi bi-pencil"></i>
@@ -1125,6 +1128,17 @@
       ? "Измените метаданные. Файлы и публикация остаются без изменений."
       : "Заполните метаданные, файлы загрузите на следующем шаге.";
     el("songSaveLabel").textContent = song ? "Сохранить изменения" : "Создать песню";
+    // The tab editor exists only for a saved song (it addresses the chart by id).
+    const openChart = el("songOpenChartButton");
+    if (openChart) {
+      openChart.hidden = !song;
+      openChart.onclick = () => {
+        if (song && window.AdminTabEditor) {
+          hideModal("songModal");
+          window.AdminTabEditor.open(song.id, song.title);
+        }
+      };
+    }
     updateDurationPreview();
     showModal("songModal");
 
@@ -2174,6 +2188,10 @@
         playPreview(song);
       } else if (action === "files") {
         openFiles(song.id);
+      } else if (action === "chart") {
+        if (window.AdminTabEditor) {
+          window.AdminTabEditor.open(song.id, song.title);
+        }
       } else if (action === "edit") {
         openSongModal(song);
       } else if (action === "delete") {

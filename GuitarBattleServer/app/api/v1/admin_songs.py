@@ -18,6 +18,7 @@ from app.config import settings
 from app.database import get_db
 from app.models.gameplay_visuals import StageLevel, UiCharacter
 from app.models.song import Song, SongFile
+from app.models.song_chart import SongChart
 from app.models.song_midi import SongMidiAnalysis, SongMidiNote, SongMidiTempoChange
 from app.models.user import User
 from app.schemas.admin_songs import (
@@ -31,6 +32,7 @@ from app.schemas.admin_songs import (
     AdminSongStemsResponse,
     AdminSongUpdate,
 )
+from app.schemas.song_chart import AdminSongChartResponse, ChartDocument
 from app.services.daily_slots import apply_song_weekday
 from app.services.mp3_upload import has_mp3_extension, looks_like_mp3
 from app.services.gameplay_media import character_sheet_url, stage_background_url
@@ -39,7 +41,17 @@ from app.services.guitar_pro import (
     UNSUPPORTED_EXTENSIONS,
     GuitarProParseError,
     GuitarProUnsupportedFormat,
-    guitar_pro_to_midi,
+    parse_guitar_pro_document,
+    render_midi,
+)
+from app.services.song_chart import (
+    SOURCE_GUITAR_PRO,
+    SOURCE_MANUAL,
+    SOURCE_MIDI,
+    chart_from_document,
+    chart_from_midi,
+    load_chart,
+    store_chart,
 )
 from app.services.song_access import (
     add_song_access,
@@ -497,15 +509,18 @@ async def upload_song_midi(
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MIDI/Guitar Pro file exceeds the 20 MiB upload limit")
 
     if suffix in GUITAR_PRO_EXTENSIONS:
-        # A Guitar Pro upload is converted to a Standard MIDI file in the same
-        # request: only the generated MIDI is stored, so the client plays the
-        # exact same chart as for a hand-made .mid upload.
+        # A Guitar Pro upload produces two things in one request: the chart
+        # (the source of truth for tabs, techniques and scoring) and the MIDI
+        # backing generated from it. Both come from the same parsed document,
+        # so they cannot disagree.
         try:
-            data = guitar_pro_to_midi(
+            document = parse_guitar_pro_document(
                 data,
                 original_name,
                 fallback_bpm=float(song.bpm) if song.bpm else None,
             )
+            chart_payload = chart_from_document(document, source=SOURCE_GUITAR_PRO)
+            data = render_midi(document)
         except GuitarProUnsupportedFormat as exc:
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -517,11 +532,30 @@ async def upload_song_midi(
                 detail=str(exc),
             ) from exc
     else:
+        chart_payload = None
         if len(data) < 14 or data[:4] != b"MThd":
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="File does not have a valid Standard MIDI header")
         header_length = int.from_bytes(data[4:8], "big")
         if header_length < 6 or len(data) < 8 + header_length:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid MIDI header length")
+        # Seed a base chart so the editor opens fully populated. A MIDI has no
+        # technique information, so every note starts as ``none``; the editor
+        # corrects string/fret and adds H/P/slide/dead. A parse failure must
+        # not reject the upload: the MIDI itself is still valid.
+        try:
+            parsed = parse_midi(
+                data,
+                fallback_bpm=float(song.bpm) if song.bpm else None,
+            )
+            if parsed["notes"]:
+                chart_payload = chart_from_midi(
+                    parsed,
+                    bpm=float(parsed["bpm"] or song.bpm or 120.0),
+                    numerator=int(song.time_signature_numerator or 4),
+                    denominator=int(song.time_signature_denominator or 4),
+                )
+        except MidiParseError:
+            chart_payload = None
 
     file_id = uuid.uuid4()
     relative_key = f"{song_id}/{file_id}.mid"
@@ -551,6 +585,22 @@ async def upload_song_midi(
     # previous one stays downloadable as an archive.
     deactivate_role_files(db, song_id, "midi", keep_file_id=file_id)
     db.add(record)
+    # The chart is written in the same transaction as the MIDI file. No MIDI
+    # regeneration: the bytes stored above are already the render of this
+    # chart (Guitar Pro) or the source of the seed (MIDI upload).
+    if chart_payload:
+        store_chart(
+            db,
+            song,
+            chart_payload,
+            source=(
+                SOURCE_GUITAR_PRO
+                if suffix in GUITAR_PRO_EXTENSIONS
+                else SOURCE_MIDI
+            ),
+            regenerate_midi=False,
+            bump_song_version=False,
+        )
     # Song.version is the content/cache version clients use for offline assets.
     # Bump it in the same transaction as the new file record.
     song.version += 1
@@ -1019,6 +1069,24 @@ def analyze_song_midi(
     ]
     db.add_all(note_rows)
     db.add_all(tempo_rows)
+
+    # First analysis also seeds the chart, so a song whose MIDI was uploaded
+    # before the chart existed can be opened in the editor without a separate
+    # step. An existing chart (possibly hand-edited) is never replaced here.
+    if song is not None and parsed["notes"] and load_chart(db, song_id) is None:
+        store_chart(
+            db,
+            song,
+            chart_from_midi(
+                parsed,
+                bpm=float(parsed["bpm"] or song.bpm or 120.0),
+                numerator=int(song.time_signature_numerator or 4),
+                denominator=int(song.time_signature_denominator or 4),
+            ),
+            source=SOURCE_MIDI,
+            regenerate_midi=False,
+        )
+
     db.commit()
     db.refresh(analysis)
 
@@ -1050,6 +1118,180 @@ def analyze_song_midi(
         notes=[MidiNoteResponse.model_validate(note) for note in response_notes],
         parsed_at=analysis.parsed_at,
     )
+
+
+# ---------------------------------------------------------------------------
+# Song chart (tablature, techniques, scoring)
+# ---------------------------------------------------------------------------
+def _chart_response(song: Song, record: SongChart) -> AdminSongChartResponse:
+    return AdminSongChartResponse(
+        song_id=song.id,
+        revision=record.revision,
+        source=record.source,
+        song_version=song.version,
+        updated_at=record.updated_at.isoformat() if record.updated_at else None,
+        chart=ChartDocument.model_validate(record.data),
+    )
+
+
+@router.get(
+    "/{song_id}/chart",
+    response_model=AdminSongChartResponse,
+    summary="Read the song chart for the tablature editor",
+)
+def get_admin_song_chart(
+    song_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongChartResponse:
+    """The stored ``ffchart`` document plus the editor metadata.
+
+    ``404`` when the song has no chart yet: the editor then offers to seed one
+    from the current MIDI instead of inventing an empty tablature.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    record = load_chart(db, song_id)
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Chart has not been created yet",
+        )
+    return _chart_response(song, record)
+
+
+@router.put(
+    "/{song_id}/chart",
+    response_model=AdminSongChartResponse,
+    summary="Validate, store and re-render a song chart",
+)
+def update_admin_song_chart(
+    song_id: UUID,
+    payload: ChartDocument,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongChartResponse:
+    """Save the edited chart and regenerate the MIDI backing from it.
+
+    Validation is the Pydantic schema (422 with the offending field: strings
+    0..5, frets 0..36, a positive duration, a known technique, a valid meter).
+    The save bumps the chart revision and ``Song.version`` once, so every
+    client drops its cached chart and MIDI. ``revision`` and ``source`` in the
+    body are ignored: the server owns both.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    try:
+        record = store_chart(
+            db,
+            song,
+            payload.model_dump(),
+            source=SOURCE_MANUAL,
+        )
+        db.commit()
+    except OSError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail="Could not store the regenerated MIDI file",
+        ) from exc
+
+    db.refresh(record)
+    db.refresh(song)
+    return _chart_response(song, record)
+
+
+@router.post(
+    "/{song_id}/chart/seed",
+    response_model=AdminSongChartResponse,
+    summary="Create a chart from the current MIDI file",
+)
+def seed_admin_song_chart(
+    song_id: UUID,
+    overwrite: bool = Query(
+        default=False,
+        description="Replace an existing chart. Off by default so a seed never destroys edits.",
+    ),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongChartResponse:
+    """Auto-map every MIDI note to a string and fret.
+
+    The mapping is deterministic (lowest playable fret, distinct strings for a
+    chord) and loses no notes, but a MIDI has no technique information: every
+    note starts as ``technique = none`` and the editor is where H/P, slides and
+    dead notes are added. ``overwrite=false`` is the default so opening the
+    editor on an unfinished song cannot wipe hand-edited techniques.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    existing = load_chart(db, song_id)
+    if existing is not None and not overwrite:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Chart already exists; pass overwrite=true to replace it",
+        )
+
+    files_by_role = load_active_files_by_song(db, [song_id]).get(song_id, {})
+    midi_file = files_by_role.get("midi")
+    if midi_file is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Song has no MIDI file to seed the chart from",
+        )
+
+    storage_root = settings.song_files_dir.resolve()
+    target = (storage_root / midi_file.object_key).resolve()
+    if not target.is_relative_to(storage_root) or not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored MIDI file not found",
+        )
+
+    try:
+        parsed = parse_midi(
+            target.read_bytes(),
+            fallback_bpm=float(song.bpm) if song.bpm else None,
+        )
+    except MidiParseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not read stored MIDI file",
+        ) from exc
+
+    if not parsed["notes"]:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="MIDI file contains no notes to seed a chart from",
+        )
+
+    chart_payload = chart_from_midi(
+        parsed,
+        bpm=float(parsed["bpm"] or song.bpm or 120.0),
+        numerator=int(song.time_signature_numerator or 4),
+        denominator=int(song.time_signature_denominator or 4),
+    )
+    record = store_chart(
+        db,
+        song,
+        chart_payload,
+        source=SOURCE_MIDI,
+        regenerate_midi=False,
+    )
+    db.commit()
+    db.refresh(record)
+    db.refresh(song)
+    return _chart_response(song, record)
 
 
 # ---------------------------------------------------------------------------

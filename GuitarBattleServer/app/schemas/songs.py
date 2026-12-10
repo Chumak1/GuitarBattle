@@ -111,6 +111,13 @@ class SongSummaryResponse(BaseModel):
 class SongDetailResponse(SongSummaryResponse):
     files: list[SongFileResponse] = Field(default_factory=list)
     assets: SongAssetsResponse = Field(default_factory=SongAssetsResponse)
+    #: Additive: absolute URL of the annotated chart (``ffchart``). ``None``
+    #: when the song has no chart yet — the client then falls back to parsing
+    #: the MIDI exactly as it always did. An older server omits both fields.
+    chart_url: str | None = None
+    #: Additive: chart revision, bumped on every editor save. Together with
+    #: ``version`` it is the client's cache key for the chart document.
+    chart_revision: int = 0
 
 
 class SongListResponse(BaseModel):

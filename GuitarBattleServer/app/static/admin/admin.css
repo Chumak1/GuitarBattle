@@ -2000,3 +2000,77 @@ code {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* ------------------------------------------------------------------ */
+/* Song chart / tablature editor (admin-tab-editor.js)                 */
+/* ------------------------------------------------------------------ */
+.tab-editor .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tab-editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  padding: 10px 12px;
+  border: 1px solid var(--gb-border, rgba(255, 255, 255, 0.08));
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.tab-editor-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-editor-label {
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tab-editor-fret {
+  width: 72px;
+}
+
+.tab-editor-duration {
+  width: 96px;
+}
+
+.tab-editor-string {
+  width: 112px;
+}
+
+.tab-editor-scroll {
+  overflow: auto;
+  min-height: 340px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: #0b0f14;
+}
+
+#tabEditorSvg {
+  display: block;
+  touch-action: none;
+  user-select: none;
+}
+
+.tab-editor-seed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 193, 7, 0.35);
+  border-radius: 12px;
+  background: rgba(255, 193, 7, 0.08);
+}
+
+.tab-editor-hint {
+  line-height: 1.5;
+}

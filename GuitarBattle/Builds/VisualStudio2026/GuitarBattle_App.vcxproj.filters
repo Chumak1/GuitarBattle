@@ -4365,6 +4365,9 @@
     <ClInclude Include="..\..\Source\Midi\TabNote.h">
       <Filter>GuitarBattle\Source\Midi</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\Source\Midi\TabChart.h">
+      <Filter>GuitarBattle\Source\Midi</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\Source\Audio\AudioEngine.h">
       <Filter>GuitarBattle\Source\Audio</Filter>
     </ClInclude>

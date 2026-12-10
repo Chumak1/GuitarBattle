@@ -443,7 +443,7 @@ def _create_lobby_match(
     :func:`_arm_lobby_match` right after.
     """
     assert lobby.guest_user_id is not None
-    note_count, note_times = duel_service.load_chart(db, song)
+    note_count, note_times, dead_note_indices = duel_service.load_chart(db, song)
     match = DuelMatch(
         song_id=song.id,
         lobby_id=lobby.id,
@@ -454,6 +454,7 @@ def _create_lobby_match(
         seed=secrets.randbits(32),
         note_count=note_count,
         note_times_ms=note_times,
+        dead_note_indices=dead_note_indices,
         next_note_index=0,
         started_at=None,
         created_at=now,

@@ -3275,6 +3275,7 @@
     <ClInclude Include="..\..\Source\Midi\TablatureComponent.h"/>
     <ClInclude Include="..\..\Source\Midi\TabMapper.h"/>
     <ClInclude Include="..\..\Source\Midi\TabNote.h"/>
+    <ClInclude Include="..\..\Source\Midi\TabChart.h"/>
     <ClInclude Include="..\..\Source\Audio\AudioEngine.h"/>
     <ClInclude Include="..\..\Source\Audio\PitchDetector.h"/>
     <ClInclude Include="..\..\Source\Audio\UiSounds.h"/>

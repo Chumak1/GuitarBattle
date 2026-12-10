@@ -107,6 +107,18 @@ private:
         float y,
         float noteRadius);
 
+    /** Slide glyph (docs/TAB_NOTATION.md): a diagonal line to the destination
+        note head, or the short variant when the slide has no destination. */
+    void drawSlide(
+        juce::Graphics& g,
+        const TabNote& note,
+        float x,
+        float y,
+        float noteRadius,
+        const TabNote* destination,
+        float destinationX,
+        float destinationY);
+
     void drawMeasureLines(
         juce::Graphics& g,
         float playheadX);

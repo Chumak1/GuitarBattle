@@ -70,6 +70,25 @@ class GuitarProNote:
     bend_semitones: float = 0.0
     bend_reach_beats: float = 0.0
     velocity: int = 90
+    #: Chart string, 0 = high E .. 5 = low E (Guitar Pro string 1 is high E).
+    string: int | None = None
+    #: Written fret. A dead note keeps its written position and only gets X.
+    fret: int | None = None
+    #: ``none``, ``hammer_on``, ``pull_off``, ``slide`` or ``dead``.
+    technique: str = "none"
+    slide_direction: str | None = None
+    slide_target_fret: int | None = None
+    #: Pitch ramp of a slide for the MIDI render, in semitones (may be
+    #: negative). Kept separate from the bend so a note can never render both.
+    slide_semitones: float = 0.0
+    slide_reach_beats: float = 0.0
+    #: Raw import markers, resolved by :func:`_resolve_techniques` once the
+    #: whole track is known: Guitar Pro writes the HammerPull flag on one of
+    #: the two notes (the encoding differs between GP5 and GPIF) and a slide
+    #: type without the destination fret.
+    raw_hammer_origin: bool = False
+    raw_hammer_destination: bool = False
+    raw_slides: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -79,6 +98,10 @@ class GuitarProDocument:
     time_signature_changes: list[tuple[float, int, int]] = field(default_factory=list)
     tempo_changes: list[tuple[float, float]] = field(default_factory=list)
     notes: list[GuitarProNote] = field(default_factory=list)
+    #: Open strings of the imported track, high E first (chart order). Empty
+    #: when the file does not describe one; the chart then uses standard.
+    tuning: list[int] = field(default_factory=list)
+    capo: int = 0
 
 
 def is_guitar_pro_filename(filename: str) -> bool:
@@ -87,17 +110,16 @@ def is_guitar_pro_filename(filename: str) -> bool:
     )
 
 
-def guitar_pro_to_midi(
+def parse_guitar_pro_document(
     data: bytes,
     filename: str,
     *,
     fallback_bpm: float | None = None,
-) -> bytes:
-    """Convert Guitar Pro bytes into a Standard MIDI file.
+) -> GuitarProDocument:
+    """Parse a Guitar Pro file into the intermediate document.
 
-    Raises :class:`GuitarProUnsupportedFormat` for known but unsupported
-    formats (``.gpx``) and :class:`GuitarProParseError` for broken or empty
-    files.  The caller maps them to 415 and 422 respectively.
+    The same document feeds the MIDI renderer and the chart importer, so the
+    tablature, the techniques and the audio backing can never disagree.
     """
     suffix = Path(filename or "").suffix.lower()
     if suffix in UNSUPPORTED_EXTENSIONS:
@@ -128,6 +150,27 @@ def guitar_pro_to_midi(
     if not _valid_bpm(document.bpm):
         document.bpm = 120.0
 
+    return document
+
+
+def guitar_pro_to_midi(
+    data: bytes,
+    filename: str,
+    *,
+    fallback_bpm: float | None = None,
+) -> bytes:
+    """Convert Guitar Pro bytes into a Standard MIDI file.
+
+    Raises :class:`GuitarProUnsupportedFormat` for known but unsupported
+    formats (``.gpx``) and :class:`GuitarProParseError` for broken or empty
+    files.  The caller maps them to 415 and 422 respectively.
+    """
+    document = parse_guitar_pro_document(data, filename, fallback_bpm=fallback_bpm)
+    return _build_midi(document)
+
+
+def render_midi(document: GuitarProDocument) -> bytes:
+    """Render any :class:`GuitarProDocument` (including a chart) to MIDI."""
     return _build_midi(document)
 
 
@@ -180,6 +223,20 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
     if track is None:
         return document
 
+    # Open strings in chart order: 0 = high E. ``track.strings`` already stores
+    # the first (highest) string first; ``offset`` is Guitar Pro's capo/fret
+    # offset of the track.
+    open_strings = [
+        int(getattr(string, "value", 0) or 0)
+        for string in (getattr(track, "strings", []) or [])
+    ]
+    if len(open_strings) == 6:
+        document.tuning = open_strings
+    try:
+        document.capo = max(0, min(12, int(getattr(track, "offset", 0) or 0)))
+    except (TypeError, ValueError):
+        document.capo = 0
+
     for measure in getattr(track, "measures", []) or []:
         for voice in getattr(measure, "voices", []) or []:
             for beat in getattr(voice, "beats", []) or []:
@@ -201,6 +258,7 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
                     if parsed is not None:
                         document.notes.append(parsed)
 
+    _resolve_techniques(document.notes)
     document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
     return document
 
@@ -255,16 +313,56 @@ def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | N
         return None
 
     velocity = int(getattr(note, "velocity", 90) or 90)
+    # ``note.string`` is 1-based with 1 = high E, the chart order is 0-based
+    # with 0 = high E, so the value is used as-is after the shift.
+    chart_string: int | None = None
+    try:
+        candidate = int(note.string) - 1
+        if 0 <= candidate <= 5:
+            chart_string = candidate
+    except (TypeError, ValueError):
+        chart_string = None
+    try:
+        fret: int | None = int(note.value)
+    except (TypeError, ValueError):
+        fret = None
+    if fret is not None and not 0 <= fret <= 36:
+        fret = None
+
     result = GuitarProNote(
         start_beat=start_beat,
         duration_beats=duration_beats,
         midi_note=midi_note,
         muted=note_type == "dead",
         velocity=velocity,
+        string=chart_string,
+        fret=fret,
     )
+    if result.muted:
+        result.technique = "dead"
+
+    effect = getattr(note, "effect", None)
+
+    # Guitar Pro 5 stores the hammer/pull-off flag on one note of the pair and
+    # the slide type per note. Both are resolved against the neighbouring note
+    # of the same string once the whole track is read.
+    hammer = bool(getattr(effect, "hammer", False)) if effect is not None else False
+    if hammer:
+        # GP5 writes the flag on the *target* note (the one Guitar Pro prints
+        # the letter on). ``_resolve_techniques`` tolerates an origin-only
+        # encoding as well.
+        result.raw_hammer_destination = True
+
+    slides = {
+        str(getattr(slide, "name", slide)).lower()
+        for slide in (getattr(effect, "slides", []) or [])
+    } if effect is not None else set()
+    slides.discard("none")
+    if slides and not result.muted:
+        result.raw_slides = sorted(slides)
 
     if not result.muted:
-        bend = getattr(getattr(note, "effect", None), "bend", None)
+        bend = getattr(effect, "bend", None) if effect is not None else None
         if bend is not None:
             points = list(getattr(bend, "points", []) or [])
             if points:
@@ -289,8 +387,153 @@ def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | N
 
 
 # ---------------------------------------------------------------------------
+# Technique resolution (shared by both parsers)
+# ---------------------------------------------------------------------------
+#: Slide names as normalised by the parsers (PyGuitarPro ``SlideType.name``
+#: and the GPIF flag hints).
+_SLIDE_UP_MARKERS = {"outupwards", "intofrombelow", "shift_up", "up"}
+_SLIDE_DOWN_MARKERS = {"outdownwards", "intofromabove", "shift_down", "down"}
+
+
+def _resolve_techniques(notes: list[GuitarProNote]) -> None:
+    """Turn raw Guitar Pro markers into chart techniques.
+
+    Guitar Pro stores H/P and slides per note, but what the tablature shows is
+    a relation between two neighbouring notes on the same string. This pass:
+
+    * puts ``hammer_on`` / ``pull_off`` on the **target** note only, choosing
+      the direction from the fret interval (docs/TAB_NOTATION.md);
+    * accepts both encodings of the hammer flag (destination-only, as GP5
+      writes it, and origin-only, which some GPIF exporters produce);
+    * gives a slide its destination fret when the next note of the same string
+      starts before the slide window closes, and keeps the direction from the
+      stored marker otherwise.
+
+    Notes without a string (a non-guitar track) keep ``technique == "none"``.
+    """
+    by_string: dict[int, list[GuitarProNote]] = {}
+    for note in notes:
+        if note.string is None:
+            continue
+        by_string.setdefault(int(note.string), []).append(note)
+
+    for string_notes in by_string.values():
+        string_notes.sort(key=lambda item: (item.start_beat, item.fret or 0))
+
+        for index, note in enumerate(string_notes):
+            if note.muted:
+                note.technique = "dead"
+                continue
+
+            previous = string_notes[index - 1] if index > 0 else None
+            following = (
+                string_notes[index + 1]
+                if index + 1 < len(string_notes)
+                else None
+            )
+
+            # ---- H/P -----------------------------------------------------
+            wants_hammer = note.raw_hammer_destination or note.raw_hammer_origin
+            if wants_hammer and note.technique == "none":
+                target: GuitarProNote | None = note
+                source: GuitarProNote | None = previous
+                if note.raw_hammer_origin and not note.raw_hammer_destination:
+                    # Origin-only encoding: the letter belongs to the next
+                    # note, which must start right where this one ends.
+                    if (
+                        following is not None
+                        and following.start_beat - note.start_beat
+                        <= max(0.5, note.duration_beats * 1.5)
+                    ):
+                        target, source = following, note
+                    else:
+                        target, source = None, None
+                if (
+                    target is not None
+                    and source is not None
+                    and target.fret is not None
+                    and source.fret is not None
+                    and target.fret != source.fret
+                ):
+                    target.technique = (
+                        "hammer_on"
+                        if int(target.fret) > int(source.fret)
+                        else "pull_off"
+                    )
+
+            # ---- Slide ---------------------------------------------------
+            if note.raw_slides and not note.muted:
+                markers = set(note.raw_slides)
+                direction: str | None = None
+                if markers & _SLIDE_UP_MARKERS and not markers & _SLIDE_DOWN_MARKERS:
+                    direction = "up"
+                elif markers & _SLIDE_DOWN_MARKERS and not markers & _SLIDE_UP_MARKERS:
+                    direction = "down"
+
+                following_gap = (
+                    following.start_beat - note.start_beat
+                    if following is not None
+                    else None
+                )
+                slides_out = (
+                    following is not None
+                    and following_gap is not None
+                    and following_gap <= max(1.0, note.duration_beats * 2.0)
+                    and following.fret is not None
+                )
+
+                if slides_out:
+                    # The marker is on the source note: the next note of the
+                    # same string is the destination.
+                    technique_holder = note
+                    destination = following
+                elif previous is not None and previous.fret is not None:
+                    # Some exporters store the marker on the arrival note
+                    # ("shift slide to this note"). Move the gesture to the
+                    # previous note so the renderer draws the line between the
+                    # two note heads, exactly like Guitar Pro.
+                    technique_holder = previous
+                    destination = note
+                    direction = None
+                else:
+                    technique_holder = note
+                    destination = None
+
+                technique_holder.technique = "slide"
+                if destination is not None and technique_holder.fret is not None:
+                    technique_holder.slide_target_fret = int(destination.fret)
+                    if destination.fret > technique_holder.fret:
+                        technique_holder.slide_direction = "up"
+                    elif destination.fret < technique_holder.fret:
+                        technique_holder.slide_direction = "down"
+                if technique_holder.slide_direction is None:
+                    technique_holder.slide_direction = direction or "up"
+
+                if (
+                    technique_holder.slide_target_fret is not None
+                    and technique_holder.fret is not None
+                    and technique_holder.slide_target_fret != technique_holder.fret
+                ):
+                    technique_holder.slide_semitones = float(
+                        int(technique_holder.slide_target_fret)
+                        - int(technique_holder.fret)
+                    )
+                    technique_holder.slide_reach_beats = max(
+                        0.05, technique_holder.duration_beats
+                    )
+                else:
+                    technique_holder.slide_semitones = (
+                        -2.0 if technique_holder.slide_direction == "down" else 2.0
+                    )
+                    technique_holder.slide_reach_beats = max(
+                        0.05, technique_holder.duration_beats * 0.5
+                    )
+
+
+# ---------------------------------------------------------------------------
 # GP7/GP8 (.gp / .gp7 ZIP + Content/score.gpif)
 # ---------------------------------------------------------------------------
+
 def _parse_gpif_zip(data: bytes) -> GuitarProDocument:
     if not data.startswith(b"PK"):
         raise GuitarProParseError(
@@ -388,13 +631,20 @@ class _GpifReader:
         self._map_bars_to_staves(tracks)
 
         best_notes: list[GuitarProNote] = []
+        best_tuning: list[int] = []
+        best_capo = 0
         for track_index, track in enumerate(tracks):
             if self._is_drum_track(track):
                 continue
-            track_notes = self._read_track(track_index, track)
+            track_notes, tuning, capo = self._read_track(track_index, track)
             if len(track_notes) > len(best_notes):
                 best_notes = track_notes
+                best_tuning = tuning
+                best_capo = capo
+        _resolve_techniques(best_notes)
         document.notes = best_notes
+        document.tuning = best_tuning
+        document.capo = best_capo
         document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
         return document
 
@@ -549,11 +799,17 @@ class _GpifReader:
 
     def _read_track(
         self, track_index: int, track: ElementTree.Element
-    ) -> list[GuitarProNote]:
+    ) -> tuple[list[GuitarProNote], list[int], int]:
         result: list[GuitarProNote] = []
+        tuning: list[int] = []
+        capo = 0
         staves = track.findall("Staves/Staff")
         for staff_index, staff in enumerate(staves):
-            tuning = self._read_tuning(staff)
+            staff_tuning = self._read_tuning(staff)
+            if staff_tuning and not tuning:
+                tuning = staff_tuning
+            if not capo:
+                capo = self._read_capo(staff)
             for master_index, bar_id in self.bars_for_staff.get(
                 (track_index, staff_index), []
             ):
@@ -591,12 +847,24 @@ class _GpifReader:
                         if note_node is None:
                             continue
                         parsed = self._read_note(
-                            note_node, cursor, duration, tuning
+                            note_node, cursor, duration, staff_tuning
                         )
                         if parsed is not None:
                             result.append(parsed)
                     cursor += duration
-        return result
+        return result, tuning, capo
+
+    def _read_capo(self, staff: ElementTree.Element) -> int:
+        for prop in staff.findall("Properties/Property"):
+            if prop.get("name") != "CapoFret":
+                continue
+            value = _property_int(prop, "Fret")
+            if value is None:
+                value = _property_int(prop, "Number")
+            if value is None:
+                continue
+            return max(0, min(12, value))
+        return 0
 
     def _read_tuning(self, staff: ElementTree.Element) -> list[int]:
         for prop in staff.findall("Properties/Property"):
@@ -647,7 +915,59 @@ class _GpifReader:
             duration_beats=max(0.0, duration_beats),
             midi_note=midi_note,
             muted=muted,
+            string=string_value if string_value is not None and 0 <= string_value <= 5 else None,
+            fret=fret if fret is not None and 0 <= fret <= 36 else None,
         )
+        if muted:
+            result.technique = "dead"
+
+        # H/P: GPIF (GP7/GP8) stores the two ends of the legato pair as
+        # ``HopoOrigin`` / ``HopoDestination``; some GP6-era exporters use
+        # ``HammerPull`` with explicit Origin/Destination children instead.
+        # Whichever side is present, ``_resolve_techniques`` puts the letter on
+        # the target note only.
+        for name, is_destination in (
+            ("HopoOrigin", False),
+            ("HopoDestination", True),
+            ("HammerPull", None),
+        ):
+            prop = properties.get(name)
+            # A present property is enabled: GPIF writes either ``<Enable/>``
+            # or the value itself, never ``<Enable>false</Enable>``.
+            if prop is None:
+                continue
+            if is_destination is None:
+                origin = _flag_true(prop.find("Origin"))
+                destination = _flag_true(prop.find("Destination"))
+                if not origin and not destination:
+                    destination = True
+                result.raw_hammer_origin = result.raw_hammer_origin or origin
+                result.raw_hammer_destination = result.raw_hammer_destination or destination
+            elif is_destination:
+                result.raw_hammer_destination = True
+            else:
+                result.raw_hammer_origin = True
+
+        slide = properties.get("Slide")
+        if slide is not None:
+            flags = _property_child_int(slide)
+            markers: list[str] = []
+            if flags is not None:
+                # GPIF slide flags (one bit per stored SlideType):
+                # 1 shift, 2 legato, 4 out downwards, 8 out upwards,
+                # 16 in from below, 32 in from above, 64/128 pick scrape.
+                # Shift/legato carry no direction: the destination fret or the
+                # neighbouring note decides it in ``_resolve_techniques``.
+                if flags & 4:
+                    markers.append("outdownwards")
+                if flags & 8:
+                    markers.append("outupwards")
+                if flags & 16:
+                    markers.append("intofrombelow")
+                if flags & 32:
+                    markers.append("intofromabove")
+            result.raw_slides = markers or ["shift"]
+
         if not muted and _property_enabled(properties.get("Bended")):
             origin = _property_float(properties.get("BendOriginValue"))
             destination = _property_float(properties.get("BendDestinationValue"))
@@ -675,6 +995,20 @@ def _property_enabled(prop: ElementTree.Element | None) -> bool:
     return prop.find("Enable") is not None
 
 
+def _flag_true(element: ElementTree.Element | None) -> bool:
+    """Read a GPIF boolean child such as ``<Origin>true</Origin>``.
+
+    A present-but-empty element (``<Origin/>``) also means *true*: that is how
+    GPIF writes an enabled flag without a value.
+    """
+    if element is None:
+        return False
+    text = (element.text or "").strip().lower()
+    if not text:
+        return True
+    return text not in {"false", "0", "no"}
+
+
 def _property_int(prop: ElementTree.Element | None, child: str) -> int | None:
     if prop is None:
         return None
@@ -693,6 +1027,31 @@ def _property_float(prop: ElementTree.Element | None) -> float | None:
     except ValueError:
         return None
     return value if math.isfinite(value) else None
+
+
+def _property_child_int(prop: ElementTree.Element | None) -> int | None:
+    """Read the first child value of a GPIF property.
+
+    GPIF names the child inconsistently (``<Number>``, ``<String>``,
+    ``<Fret>``, or a bare value for flags), so the name is not relied on.
+    """
+    if prop is None:
+        return None
+    for child in prop:
+        text = (child.text or "").strip()
+        if not text:
+            continue
+        try:
+            return int(float(text))
+        except ValueError:
+            continue
+    text = (prop.text or "").strip()
+    if text:
+        try:
+            return int(float(text))
+        except ValueError:
+            return None
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -755,9 +1114,24 @@ def _build_midi(document: GuitarProDocument) -> bytes:
             mido.Message("note_off", channel=0, note=note.midi_note, velocity=0),
         )
 
-        if note.muted or note.bend_semitones < 0.5:
-            # Reset a bend left by an earlier note before this attack.
+        if note.muted or (
+            note.bend_semitones < 0.5 and abs(note.slide_semitones) < 0.01
+        ):
+            # Reset a bend/slide left by an earlier note before this attack.
             add_lead(note.start_beat, 9, _pitch_wheel(0.0))
+            continue
+
+        if abs(note.slide_semitones) >= 0.01:
+            # A slide is a pitch ramp from the written note to the destination,
+            # never a pre-bend: the attack sounds at the written pitch. The
+            # client scores it by accepting the source pitch at the start and
+            # the target pitch by the end of the slide window.
+            add_lead(note.start_beat, 9, _pitch_wheel(0.0))
+            add_lead(
+                note.start_beat + max(0.05, note.slide_reach_beats),
+                15,
+                _pitch_wheel(note.slide_semitones),
+            )
             continue
 
         target = note.bend_semitones

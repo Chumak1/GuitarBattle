@@ -494,6 +494,146 @@ def test_campaign_elite_migration_defaults_existing_towers_to_regular(
         command.upgrade(config, "head")
 
 
+def test_song_chart_migration_is_additive_and_cascades(db_engine, clean_db):
+    """0042 adds ``song_charts`` without touching songs, files or results."""
+    config = _alembic_config()
+    assert _has_table(db_engine, "song_charts")
+
+    song_id = uuid.uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO songs (
+                    id, slug, title, genre, bpm, difficulty,
+                    duration_seconds, version, is_published
+                )
+                VALUES (
+                    :id, :slug, 'Chart Migration Song', 'Rock', 120, 3, 90, 1, false
+                )
+                """
+            ),
+            {"id": song_id, "slug": f"chart-migration-{song_id.hex[:12]}"},
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO song_charts (song_id, revision, source, data)
+                VALUES (:id, 1, 'midi', '{"format": "ffchart", "notes": []}'::jsonb)
+                """
+            ),
+            {"id": song_id},
+        )
+
+    try:
+        command.downgrade(config, "0041_song_audio_mode")
+        assert not _has_table(db_engine, "song_charts")
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM songs WHERE id = :id"),
+                    {"id": song_id},
+                )
+                == 1
+            )
+
+        command.upgrade(config, "head")
+        assert _has_table(db_engine, "song_charts")
+        with db_engine.connect() as connection:
+            # The chart cannot be restored by the downgrade; the song survives.
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM song_charts WHERE song_id = :id"),
+                    {"id": song_id},
+                )
+                == 0
+            )
+
+        # Deleting the song cascades to its chart.
+        with db_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO song_charts (song_id, revision, source, data)
+                    VALUES (:id, 1, 'manual', '{"format": "ffchart", "notes": []}'::jsonb)
+                    """
+                ),
+                {"id": song_id},
+            )
+            connection.execute(
+                text("DELETE FROM songs WHERE id = :id"), {"id": song_id}
+            )
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM song_charts WHERE song_id = :id"),
+                    {"id": song_id},
+                )
+                == 0
+            )
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_duel_dead_note_migration_is_additive(db_engine, clean_db):
+    """0043 adds the frozen dead-note indices with the empty default."""
+    config = _alembic_config()
+    assert "dead_note_indices" in _columns(db_engine, "duel_matches")
+
+    song_id = uuid.uuid4()
+    match_id = uuid.uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO songs (
+                    id, slug, title, genre, bpm, difficulty,
+                    duration_seconds, version, is_published
+                )
+                VALUES (
+                    :id, :slug, 'Dead Note Duel Song', 'Rock', 120, 3, 90, 1, false
+                )
+                """
+            ),
+            {"id": song_id, "slug": f"dead-duel-{song_id.hex[:12]}"},
+        )
+        connection.execute(
+            text(
+                """
+                INSERT INTO duel_matches (
+                    id, song_id, mode, status, rules_version, seed,
+                    note_count, next_note_index
+                )
+                VALUES (
+                    :id, :song_id, 'bot', 'waiting', 3, 1, 3, 0
+                )
+                """
+            ),
+            {"id": match_id, "song_id": song_id},
+        )
+        # The server default is the previous behaviour: no dead notes skipped.
+        assert connection.scalar(
+            text("SELECT dead_note_indices FROM duel_matches WHERE id = :id"),
+            {"id": match_id},
+        ) == []
+
+    try:
+        command.downgrade(config, "0042_song_charts")
+        assert "dead_note_indices" not in _columns(db_engine, "duel_matches")
+        command.upgrade(config, "head")
+        assert "dead_note_indices" in _columns(db_engine, "duel_matches")
+        with db_engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM duel_matches WHERE id = :id"),
+                    {"id": match_id},
+                )
+                == 1
+            )
+    finally:
+        command.upgrade(config, "head")
+
+
 def test_character_unlocks_backfill_keeps_starters_and_selection(
     db_engine, clean_db
 ):

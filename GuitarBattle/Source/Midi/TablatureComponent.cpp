@@ -383,10 +383,29 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                   juce::roundToInt(x - noteRadius),
                   juce::roundToInt(y - noteRadius));
 
+    // H / P above the target note only (docs/TAB_NOTATION.md): about 0.65x the
+    // fret digit height, baseline 1.15x the note radius above the string line.
+    if (note.isLegato() && ! note.isMuted)
+    {
+        const juce::String letter =
+            note.technique == TabTechnique::hammerOn ? "H" : "P";
+        const float letterHeight = juce::jmax(7.5f, noteRadius * 0.88f);
+        const float centreY = y - noteRadius * 1.15f - letterHeight * 0.5f;
+
+        g.setColour(isPast ? colour.withAlpha(0.35f) : UiColors::accent);
+        g.setFont(GameUi::heading(letterHeight));
+        g.drawText(letter,
+                   juce::Rectangle<float>(x - noteRadius,
+                                          centreY - letterHeight * 0.65f,
+                                          noteRadius * 2.0f,
+                                          letterHeight * 1.3f),
+                   juce::Justification::centred, false);
+    }
+
     // A bend is drawn as an arrow above the fret digit plus the interval, so
     // the player sees what the chart asks for before the note arrives. A dead
-    // note has no pitch to bend.
-    if (note.hasBend() && ! note.isMuted)
+    // note has no pitch to bend, and a slide uses its own glyph instead.
+    if (note.hasBend() && ! note.isMuted && ! note.isSlide())
     {
         const auto bendColour = isPast ? colour.withAlpha(0.35f) : UiColors::accent;
 
@@ -431,6 +450,58 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                        juce::jmin(durationWidth - noteRadius, 180.0f), 2.0f);
         }
     }
+}
+
+//==============================================================================
+
+void TablatureComponent::drawSlide(
+    juce::Graphics& g,
+    const TabNote& note,
+    float x,
+    float y,
+    float noteRadius,
+    const TabNote* destination,
+    float destinationX,
+    float destinationY)
+{
+    if (! note.isSlide() || note.isMuted)
+        return;
+
+    const double distance = note.startBeat - playheadBeat;
+    const bool isPast = distance <= -juce::jmax(0.20, note.durationBeats);
+    const auto colour = isPast ? UiColors::accent.withAlpha(0.30f)
+                               : UiColors::accent;
+    // docs/TAB_NOTATION.md: max(1, noteRadius * 0.12), with a small gap so the
+    // line never touches the note circle.
+    const float thickness = juce::jmax(1.0f, noteRadius * 0.12f);
+    const float gap = juce::jmax(2.0f, noteRadius * 0.24f);
+    const bool up = note.slideUp;
+
+    g.setColour(colour);
+
+    if (destination != nullptr)
+    {
+        const float startX = x + noteRadius + gap;
+        const float startY = y + (up ? noteRadius * 0.8f : -noteRadius * 0.8f);
+        const float endX = destinationX - noteRadius - gap;
+        const float endY = destinationY + (up ? -noteRadius * 0.8f
+                                               : noteRadius * 0.8f);
+
+        if (endX > startX + 2.0f)
+        {
+            g.drawLine(startX, startY, endX, endY, thickness);
+            return;
+        }
+    }
+
+    // Open-ended slide (or a destination hidden behind the next note): the
+    // short slash attached to the note head.
+    const float dx = noteRadius * 1.5f;
+    g.drawLine(x + noteRadius + gap,
+               y + (up ? noteRadius * 0.9f : -noteRadius * 0.9f),
+               x + noteRadius + gap + dx,
+               y + (up ? -noteRadius * 0.9f : noteRadius * 0.9f),
+               thickness);
 }
 
 //==============================================================================
@@ -608,6 +679,42 @@ void TablatureComponent::paint(juce::Graphics& g)
                 - juce::jlimit(0, stringCount - 1, it->stringIndex);
             const float y = layoutFirstStringY + displayRow * layoutStringSpacing;
             drawNote(g, *it, x, y, noteRadius);
+
+            // Slide: the line connects the two note heads only when the next
+            // chart note is the destination on the same string; otherwise the
+            // short slash variant is drawn by drawSlide().
+            if (it->isSlide())
+            {
+                const TabNote* destination = nullptr;
+                float destinationX = x;
+                float destinationY = y;
+
+                for (auto next = it + 1; next != notes.end(); ++next)
+                {
+                    if (next->startBeat - it->startBeat > 8.0)
+                        break;
+
+                    if (next->stringIndex != it->stringIndex)
+                        continue;
+
+                    if (it->slideTargetFret >= 0
+                        && next->fret != it->slideTargetFret)
+                        continue;
+
+                    destination = &(*next);
+                    destinationX = playheadX
+                        + static_cast<float>((next->startBeat - playheadBeat)
+                                             * pixelsPerBeat);
+                    destinationY = layoutFirstStringY
+                        + static_cast<float>(stringCount - 1
+                            - juce::jlimit(0, stringCount - 1, next->stringIndex))
+                            * layoutStringSpacing;
+                    break;
+                }
+
+                drawSlide(g, *it, x, y, noteRadius,
+                          destination, destinationX, destinationY);
+            }
         }
     }
 

@@ -522,10 +522,14 @@ private:
     bool currentSessionIsPractice = false;
     juce::TextButton adminPreviewButton{ "ADMIN" };
     void setAdminPreviewMode(bool enabled);
+    // Clears every admin-only UI flag. Called before a sign-in and on every
+    // auth failure, so a previous administrator session on the same machine
+    // can never leak the ADMIN button (or draft access) to the next account.
+    void resetAdminAccess();
     // True when the catalogue/detail requests may ask for drafts.
     bool isAdminPreviewActive() const
     {
-        return adminPreviewMode && onlineIsAdmin && onlineAccessToken.isNotEmpty();
+        return onlineIsAdmin && adminPreviewMode && onlineAccessToken.isNotEmpty();
     }
     bool dailyOfficialUsed = false;
     void refreshDailyChallenge();
@@ -723,6 +727,10 @@ private:
         //: payloads) or ``instrumental``. Selects the mixer layout and which
         //: audio files loadSongAudio() reads.
         juce::String audioMode{ "stems" };
+        //: Cached ``ffchart`` document (tablature + techniques + scoring).
+        //: An invalid File means "no chart": the MIDI parser is used instead.
+        juce::File chart;
+        int chartRevision = 0;
         double bpm = 120.0;
         // Time signature published by the server. 0 means "unknown" (local
         // songs, or a server that predates the field); loadSongMidi() then

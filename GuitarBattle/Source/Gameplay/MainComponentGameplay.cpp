@@ -1,4 +1,5 @@
 #include "../MainComponent.h"
+#include "../Midi/TabChart.h"
 
 // These two implementations are compiled through this translation unit. Do not
 // add them to GuitarBattle.jucer as separate compile units, and do not include
@@ -908,14 +909,57 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     appendAudioDebugLog("loadSongMidi " + songId
                         + " midi=" + found->soloMidi.getFullPathName()
                         + " size=" + juce::String(found->soloMidi.getSize())
-                        + " slug=" + found->slug);
+                        + " slug=" + found->slug
+                        + " chart=" + (found->chart.existsAsFile() ? "yes" : "no"));
     currentMidiFile = found->soloMidi;
 
-    if (!MidiParser::loadMidi(found->soloMidi, parsedNotes, currentTuning)
-        || parsedNotes.empty())
+    // The chart is the source of truth for tabs, techniques and scoring. It is
+    // preferred whenever the server published one; the MIDI parser is the
+    // fallback for older servers and for songs whose chart has not been seeded.
+    bool chartLoaded = false;
+    int chartSignatureNumerator = 0;
+    int chartSignatureDenominator = 0;
+    double chartBpm = 0.0;
+
+    if (found->chart.existsAsFile())
+    {
+        juce::var document;
+        const auto parseResult = juce::JSON::parse(
+            found->chart.loadFileAsString(), document);
+
+        if (parseResult.wasOk())
+        {
+            const auto chart = TabChart::parse(document, currentTuning);
+
+            if (chart.isValid())
+            {
+                parsedNotes = chart.notes;
+                chartLoaded = true;
+                chartBpm = chart.bpm;
+                chartSignatureNumerator = chart.numerator;
+                chartSignatureDenominator = chart.denominator;
+                appendAudioDebugLog("CHART OK notes="
+                                    + juce::String(static_cast<int>(parsedNotes.size()))
+                                    + " revision=" + juce::String(found->chartRevision));
+            }
+        }
+
+        if (!chartLoaded)
+            appendAudioDebugLog("CHART PARSE FAILED " + found->chart.getFullPathName());
+    }
+
+    if (!chartLoaded
+        && (!MidiParser::loadMidi(found->soloMidi, parsedNotes, currentTuning)
+            || parsedNotes.empty()))
     {
         appendAudioDebugLog("MIDI LOAD FAILED " + found->soloMidi.getFullPathName());
         DBG("MIDI load failed: " + found->soloMidi.getFullPathName());
+        return false;
+    }
+
+    if (parsedNotes.empty())
+    {
+        appendAudioDebugLog("NO SCORING NOTES " + found->soloMidi.getFullPathName());
         return false;
     }
     appendAudioDebugLog("MIDI OK notes=" + juce::String(static_cast<int>(parsedNotes.size())));
@@ -980,17 +1024,21 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                         break;
                 }
     }
-    const double midiBpm = juce::jlimit(30.0, 300.0, found->bpm);
+    const double midiBpm = juce::jlimit(30.0, 300.0,
+        chartBpm >= 20.0 ? chartBpm : found->bpm);
 
     // The admin value wins: a chart may be written in 3/4 or 7/8 and the
-    // server stores it explicitly. The MIDI meta event only fills the gap for
-    // local files and for servers that predate the field.
-    applySongTimeSignature(found->timeSignatureNumerator > 0
-                               ? found->timeSignatureNumerator
-                               : midiSignatureNumerator,
-                           found->timeSignatureDenominator > 0
-                               ? found->timeSignatureDenominator
-                               : midiSignatureDenominator);
+    // server stores it explicitly. The chart's own meter and then the MIDI meta
+    // event fill the gap for local files and for servers without the field.
+    const int signatureNumerator = found->timeSignatureNumerator > 0
+        ? found->timeSignatureNumerator
+        : (chartSignatureNumerator > 0 ? chartSignatureNumerator
+                                       : midiSignatureNumerator);
+    const int signatureDenominator = found->timeSignatureDenominator > 0
+        ? found->timeSignatureDenominator
+        : (chartSignatureDenominator > 0 ? chartSignatureDenominator
+                                         : midiSignatureDenominator);
+    applySongTimeSignature(signatureNumerator, signatureDenominator);
 
     // The chart runs to the end of the MIDI file: no fixed duration cap.
     // Instrumental stems are loaded to their full length as well.
@@ -1456,6 +1504,17 @@ void MainComponent::setTargetFromMidiIndex(
             index);
 
     gameSession.setTargetNoteIndex(index);
+    // Dead notes are not scoring targets: setTargetNoteIndex() may have moved
+    // the cursor forward, so the label must read the stored index, not the
+    // requested one.
+    index = gameSession.getTargetNoteIndex();
+    if (gameSession.getMidiNotes().empty()
+        || index >= static_cast<int>(gameSession.getMidiNotes().size()))
+    {
+        gameSession.setTargetNote("---");
+        targetNoteLabel.setText("---", juce::dontSendNotification);
+        return;
+    }
 
     // A dead note has no pitched target: the player sees the same X as in the
     // tablature instead of a fret/note name.

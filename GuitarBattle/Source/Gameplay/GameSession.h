@@ -38,8 +38,13 @@ public:
     int getTargetNoteIndex() const;
     void setTargetNoteIndex(int index);
 
-    // Advances to the next target and clears per-target state.
+    /** Advances to the next target and clears per-target state. Dead notes are
+        skipped: they are never scoring targets. */
     int advanceTargetIndex();
+
+    /** Number of notes that can be scored (a dead note is excluded). This is
+        the denominator of ``notes_total`` and ``completion_percent``. */
+    int getScoringNoteCount() const;
 
     bool isTargetHit() const;
     void setTargetHit(bool hit);

@@ -141,6 +141,11 @@ void MainComponent::authenticateOnlineAccount(bool createAccount)
                 {
                     setSubmitEnabled(true);
 
+                    // A failed sign-in must not inherit the flags of the
+                    // account that was signed in before (same machine, same
+                    // process, a tester signing in after an admin).
+                    component->resetAdminAccess();
+
                     if (response.statusCode == 403)
                     {
                         component->accountStatusLabel.setText(
@@ -449,12 +454,31 @@ void MainComponent::recoverOnlineAccountPassword()
         }), true);
 }
 
+void MainComponent::resetAdminAccess()
+{
+    // The ADMIN button and the draft-preview flag belong to an account, not to
+    // the machine. Every sign-in starts from "not an administrator" and every
+    // auth failure returns there, so an administrator session that ended
+    // without a clean logout can never show the button to the next account.
+    onlineIsAdmin = false;
+    adminPreviewMode = false;
+    currentSessionIsPreview = false;
+    adminPreviewButton.setToggleState(false, juce::dontSendNotification);
+    adminPreviewButton.setVisible(false);
+    resized();
+    repaint();
+}
+
 void MainComponent::finishOnlineSignIn(bool createAccount,
                                        const juce::String& fallbackName,
                                        const juce::String& accessToken,
                                        int requestId,
                                        bool silent)
 {
+    // Defensive reset before the async profile lookup: between the new token
+    // and the /auth/me response the old account's flags must not survive.
+    resetAdminAccess();
+
     juce::Component::SafePointer<MainComponent> safeThis(this);
 
     apiClient.getJson("/auth/me", accessToken, 4000,
@@ -704,7 +728,10 @@ void MainComponent::tryRestoreSavedSession()
             if (rejected)
             {
                 // The server proved the session is gone: drop the secret and
-                // show the normal sign-in screen.
+                // show the normal sign-in screen. The admin flags are cleared
+                // here as well: a refresh failure must never leave the ADMIN
+                // button of the previous session on screen.
+                self->resetAdminAccess();
                 self->clearSavedSession();
                 self->accountStatusLabel.setText(
                     "Session expired. Sign in again.",
@@ -762,10 +789,8 @@ void MainComponent::logoutCurrentUser()
     // The admin tools belong to the account, not to the machine: hide them and
     // drop the preview mode. The saved preference stays in the settings so the
     // next admin sign-in restores it.
-    onlineIsAdmin = false;
-    adminPreviewMode = false;
+    resetAdminAccess();
     currentSessionIsPreview = false;
-    adminPreviewButton.setToggleState(false, juce::dontSendNotification);
     dailyChallengeSongSlug.clear();
     dailyChallengeSongId.clear();
     dailyOfficialUsed = false;
@@ -970,10 +995,12 @@ void MainComponent::submitOnlineGameResult()
     const int total = hits + misses;
     const double accuracy = total > 0 ? 100.0 * static_cast<double>(hits) / total : 0.0;
 
-    // Completion is measured against the actual number of target notes in the
-    // MIDI chart, not against the score. On a natural finish this is ~100%;
-    // the server still clamps it and rejects attempts below 50%.
-    const int notesTotal = static_cast<int>(gameSession.getMidiNotes().size());
+    // Completion is measured against the actual number of *scoring* target
+    // notes in the chart, not against the score. Dead notes (Guitar Pro X) are
+    // decoration and audio only: counting them would make 100% unreachable.
+    // On a natural finish this is ~100%; the server still clamps it and rejects
+    // attempts below 50%.
+    const int notesTotal = gameSession.getScoringNoteCount();
     const int notesPlayed = notesTotal > 0
         ? juce::jmin(notesTotal, total)
         : total;
@@ -1265,6 +1292,11 @@ namespace
         juce::File guitarFile;
         juce::File othersFile;
         juce::File instrumentalFile;
+        //: Cached ``ffchart`` document, or an invalid File when the song has no
+        //: chart (older server / not seeded yet). The player then parses the
+        //: MIDI exactly as before.
+        juce::File chartFile;
+        int chartRevision = 0;
         juce::String audioMode{ "stems" };
         //: Token rotated by a 401 retry; applied to the component on the UI
         //: thread when the worker finishes.
@@ -2461,6 +2493,45 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         if (title.isEmpty())
             return;
 
+        // Chart (additive): cached next to the MIDI and validated by
+        // ``song version : chart revision``. A missing or unreadable chart is
+        // not an error — the client falls back to parsing the MIDI.
+        const auto chartUrl = detail.getProperty("chart_url", juce::var()).toString();
+        const auto chartRevision = static_cast<int>(
+            detail.getProperty("chart_revision", juce::var(0)));
+        juce::File chartFile;
+        if (chartUrl.isNotEmpty())
+        {
+            const auto chartPath = songFolder.getChildFile("chart.json");
+            const auto chartMarker = songFolder.getChildFile("chart_version.txt");
+            const auto expectedMarker = juce::String(serverVersion) + ":"
+                + juce::String(chartRevision);
+            auto chartOk = chartPath.existsAsFile()
+                && chartMarker.existsAsFile()
+                && chartMarker.loadFileAsString().trim() == expectedMarker
+                && chartPath.loadFileAsString().contains("\"ffchart\"");
+
+            if (! chartOk)
+            {
+                const auto written = ApiClient::downloadToFile(
+                    chartUrl, chartPath, token, 5000);
+                chartOk = written > 0
+                    && chartPath.loadFileAsString().contains("\"ffchart\"");
+
+                if (! chartOk)
+                {
+                    chartPath.deleteFile();
+                }
+                else if (! chartMarker.replaceWithText(expectedMarker))
+                {
+                    DBG("ONLINE CATALOG: could not write " + chartMarker.getFullPathName());
+                }
+            }
+
+            if (chartOk)
+                chartFile = chartPath;
+        }
+
         download->title = title;
         download->slug = slug;
         download->artist = detail.getProperty("artist", juce::var()).toString();
@@ -2486,6 +2557,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
         download->guitarFile = guitarFile;
         download->othersFile = othersFile;
         download->instrumentalFile = instrumentalFile;
+        download->chartFile = chartFile;
+        download->chartRevision = chartRevision;
         download->ok = true;
         DBG("ONLINE CATALOG: loaded " + title + " (version " + juce::String(serverVersion) + ")");
     };
@@ -2531,6 +2604,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 entry.rhythmGuitar = download->guitarFile;
                 entry.others = download->othersFile;
                 entry.instrumental = download->instrumentalFile;
+                entry.chart = download->chartFile;
+                entry.chartRevision = download->chartRevision;
                 entry.audioMode = download->audioMode;
                 entry.bpm = download->bpm;
                 entry.timeSignatureNumerator = download->timeSignatureNumerator;
@@ -2548,6 +2623,8 @@ void MainComponent::downloadOnlineSong(const juce::String& slug,
                 found->rhythmGuitar = download->guitarFile;
                 found->others = download->othersFile;
                 found->instrumental = download->instrumentalFile;
+                found->chart = download->chartFile;
+                found->chartRevision = download->chartRevision;
                 found->audioMode = download->audioMode;
                 found->bpm = download->bpm;
                 found->timeSignatureNumerator = download->timeSignatureNumerator;

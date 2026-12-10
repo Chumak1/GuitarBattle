@@ -40,6 +40,22 @@ The client builds `TabNote` from the chart. If a song has no chart (older
 server), it falls back to the current MIDI parsing. The server can generate a
 chart from every existing MIDI so no song is left behind.
 
+## Scoring
+
+The chart, not the MIDI, decides which notes are scoring targets
+(`docs/TAB_NOTATION.md` has the glyph and semantics table):
+
+- `hammer_on` / `pull_off`: the target pitch must sound at the target time; the
+  attack may be softer than a picked note.
+- `slide`: the source pitch at the start, the destination pitch by the end of
+  the slide window.
+- `dead`: **never a scoring target**. It stays in the chart and in the MIDI
+  backing, but it is excluded from `notes_total`, `notes_played`, accuracy,
+  perfect/good/miss counts, combo, score, XP, personal bests and rating; the
+  target cursor skips it, practice advances past it and a duel ignores it for
+  both sides. `completion_percent` divides by the scoring notes only, otherwise
+  100% would be unreachable.
+
 ## File format (`ffchart`)
 
 JSON, versioned. The public endpoint returns it with the song detail or as a

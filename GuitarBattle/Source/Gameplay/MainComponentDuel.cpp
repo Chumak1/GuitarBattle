@@ -571,10 +571,10 @@ void MainComponent::reportCampaignStageResult (const juce::String& campaignId,
     }
 
     // Completion is measured against the actual chart, the same way the solo
-    // finish endpoint measures it. A knockout before the end is a small value
-    // and the server extrapolates it (or stores NULL when it is too early).
-    const int chartNotes = static_cast<int> (gameSession.getMidiNotes().size());
-    const int notesTotal = juce::jmax (0, chartNotes);
+    // finish endpoint measures it. Dead notes are not scoring targets, so they
+    // are excluded here too. A knockout before the end is a small value and the
+    // server extrapolates it (or stores NULL when it is too early).
+    const int notesTotal = juce::jmax (0, gameSession.getScoringNoteCount());
     const int played = juce::jlimit (0, notesTotal, juce::jmax (0, notesPlayed));
     const double completion =
         notesTotal > 0

@@ -135,6 +135,23 @@ int GameSession::addScore(int points)
         + points;
 }
 
+// A dead note (Guitar Pro X) is chart decoration and audio only. It is never a
+// scoring target, so the target cursor skips it: the player can never park the
+// highlight on an X, a skipped dead note cannot break the combo and it is not
+// counted in notes_total / accuracy / XP.
+static int nextScoringNoteIndex(const std::vector<TabNote>& notes, int start)
+{
+    int index = juce::jmax(0, start);
+
+    while (index < static_cast<int>(notes.size())
+           && ! notes[static_cast<size_t>(index)].isScoringNote())
+    {
+        ++index;
+    }
+
+    return index;
+}
+
 int GameSession::getTargetNoteIndex() const
 {
     return targetNoteIndex.load(
@@ -144,19 +161,30 @@ int GameSession::getTargetNoteIndex() const
 void GameSession::setTargetNoteIndex(int index)
 {
     targetNoteIndex.store(
-        index,
+        nextScoringNoteIndex(midiNotes, index),
         std::memory_order_relaxed);
 }
 
 int GameSession::advanceTargetIndex()
 {
-    const int nextIndex = getTargetNoteIndex() + 1;
+    const int nextIndex = nextScoringNoteIndex(midiNotes, getTargetNoteIndex() + 1);
 
     targetNoteIndex.store(nextIndex, std::memory_order_relaxed);
     resolvedTargetIndex.store(-1, std::memory_order_relaxed);
     targetHit.store(false, std::memory_order_relaxed);
 
     return nextIndex;
+}
+
+int GameSession::getScoringNoteCount() const
+{
+    int count = 0;
+
+    for (const auto& note : midiNotes)
+        if (note.isScoringNote())
+            ++count;
+
+    return count;
 }
 
 bool GameSession::isTargetHit() const

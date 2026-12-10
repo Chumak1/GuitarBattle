@@ -108,6 +108,7 @@
               file="Source/Midi/TablatureComponent.h"/>
         <FILE id="jb3rFS" name="TabMapper.h" compile="0" resource="0" file="Source/Midi/TabMapper.h"/>
         <FILE id="P2B8SW" name="TabNote.h" compile="0" resource="0" file="Source/Midi/TabNote.h"/>
+      <FILE id="t7hC4q" name="TabChart.h" compile="0" resource="0" file="Source/Midi/TabChart.h"/>
       </GROUP>
       <GROUP id="{F1BA47E3-4832-C3D6-94BF-99BD47676EB7}" name="Audio">
         <FILE id="ykQrud" name="AudioEngine.cpp" compile="1" resource="0" file="Source/Audio/AudioEngine.cpp"/>

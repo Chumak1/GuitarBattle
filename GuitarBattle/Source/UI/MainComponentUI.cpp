@@ -2538,11 +2538,19 @@ void MainComponent::resized()
     distortionToneSlider.setVisible(false);
     distortionDriveLabel.setVisible(false);
     distortionToneLabel.setVisible(false);
-    speed50Button.setVisible(songsSection);
-    speed75Button.setVisible(songsSection);
-    speed100Button.setVisible(songsSection);
-    speed120Button.setVisible(songsSection);
-    tempoLabel.setVisible(songsSection);
+    // Practice runs and the pause card keep the tempo selector usable: the
+    // player may change the tempo of the next segment without leaving the game.
+    // A duel is locked to 100% (applyTempoPercent enforces it), so the buttons
+    // stay hidden there and the normal gameplay layout is unchanged.
+    const bool practiceTempoControls = showGame
+        && (practiceActive.load(std::memory_order_relaxed)
+            || gameState == GameState::Paused);
+    const bool tempoControlsVisible = songsSection || practiceTempoControls;
+    speed50Button.setVisible(tempoControlsVisible);
+    speed75Button.setVisible(tempoControlsVisible);
+    speed100Button.setVisible(tempoControlsVisible);
+    speed120Button.setVisible(tempoControlsVisible);
+    tempoLabel.setVisible(tempoControlsVisible);
     // The bar only has song-list bounds; keep it hidden on every other screen
     // so a campaign download cannot paint it over the result card.
     songDownloadProgressBar.setVisible(songDownloadProgressState != nullptr
@@ -3133,6 +3141,7 @@ void MainComponent::resized()
         speed75Button.setBounds(0, 0, 0, 0);
         speed100Button.setBounds(0, 0, 0, 0);
         speed120Button.setBounds(0, 0, 0, 0);
+        tempoLabel.setBounds(0, 0, 0, 0);
 
         const int hudGap = 12;
         const int comboW = 120;
@@ -3236,6 +3245,49 @@ void MainComponent::resized()
                                midiPianoVolumeSlider, 5);
             layoutMixerChannel(metronomeMixerButton, metronomeMixerVolumeLabel,
                                metronomeMixerVolumeSlider, 6);
+        }
+
+        if (practiceTempoControls)
+        {
+            // Compact tempo group in the mixer card header, between the
+            // "MIXER" eyebrow and the "N CHANNELS" pill. 20 px high, 6 px
+            // gap: it never covers the HUD, the tablature or the channel row,
+            // so the mixer layout itself is untouched. Practice only — a duel
+            // is locked to 100%.
+            constexpr int tempoButtonW = 54;
+            constexpr int tempoButtonH = 20;
+            constexpr int tempoGap = 6;
+            const int headerY = studioY + 8;
+            const int groupW = tempoButtonW * 4 + tempoGap * 3;
+            const int headerLeft = mixerX + 22 + 190;
+            const int headerRight = mixerX + mixerW - 132;
+            const int groupX = juce::jlimit(
+                headerLeft,
+                juce::jmax(headerLeft, headerRight - groupW),
+                (headerLeft + headerRight - groupW) / 2);
+
+            constexpr int labelW = 50;
+            if (groupX - headerLeft >= labelW + 6)
+                tempoLabel.setBounds(groupX - labelW - 6, headerY + 3, labelW, 14);
+            else
+                tempoLabel.setBounds({});
+
+            speed50Button.setBounds(groupX, headerY, tempoButtonW, tempoButtonH);
+            speed75Button.setBounds(groupX + (tempoButtonW + tempoGap), headerY,
+                                    tempoButtonW, tempoButtonH);
+            speed100Button.setBounds(groupX + (tempoButtonW + tempoGap) * 2, headerY,
+                                     tempoButtonW, tempoButtonH);
+            speed120Button.setBounds(groupX + (tempoButtonW + tempoGap) * 3, headerY,
+                                     tempoButtonW, tempoButtonH);
+
+            // The mixer card is painted by the modal overlay while paused; the
+            // tempo controls must stay clickable through it.
+            for (auto* button : { &speed50Button, &speed75Button,
+                                  &speed100Button, &speed120Button })
+                button->toFront(false);
+
+            if (tempoLabel.isVisible())
+                tempoLabel.toFront(false);
         }
     }
 

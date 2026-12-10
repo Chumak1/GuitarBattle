@@ -24,20 +24,30 @@ from app.services.guitar_pro import (
 from app.services.midi_parser import parse_midi
 
 
-def _build_gp5(*, tempo: int = 120, notes=()) -> bytes:
+def _build_gp5(*, tempo: int = 120, notes=(), tuning=None) -> bytes:
     """Build a minimal one-measure GP5 file with the given note specs.
 
     ``notes`` is a list of ``(fret, string, type, bend_points)``; ``bend_points``
-    is an optional list of ``(position, value)`` pairs.
+    is an optional list of ``(position, value)`` pairs. A fifth element is an
+    optional dict with ``hammer`` (bool) and ``slides`` (list of
+    ``guitarpro.SlideType``) for the technique tests. ``tuning`` overrides the
+    open strings, highest string first.
     """
     song = guitarpro.Song()
     song.tempo = tempo
     track = song.tracks[0]
     track.name = "Lead"
+    if tuning:
+        track.strings = [
+            guitarpro.GuitarString(index + 1, value)
+            for index, value in enumerate(tuning)
+        ]
     measure = track.measures[0]
     voice = measure.voices[0]
 
-    for fret, string, note_type, bend_points in notes:
+    for spec in notes:
+        fret, string, note_type, bend_points = spec[:4]
+        effects = spec[4] if len(spec) > 4 else {}
         beat = guitarpro.Beat(voice)
         beat.status = guitarpro.BeatStatus.normal
         beat.duration = guitarpro.Duration(guitarpro.Duration.quarter)
@@ -54,6 +64,8 @@ def _build_gp5(*, tempo: int = 120, notes=()) -> bytes:
                     for position, value in bend_points
                 ],
             )
+        note.effect.hammer = bool(effects.get("hammer", False))
+        note.effect.slides = list(effects.get("slides", ()))
         beat.notes.append(note)
 
     buffer = io.BytesIO()
