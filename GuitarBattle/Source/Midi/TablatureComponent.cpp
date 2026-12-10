@@ -381,7 +381,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                   float y,
                                   float noteRadius,
                                   int noteIndex,
-                                  double nowMs)
+                                  double nowMs,
+                                  double targetStartBeat)
 {
     // Every dead note is gray: the circle, its ring and the X itself use the
     // same neutral tone, so an X never reads as a coloured, scorable note.
@@ -404,7 +405,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     const float fullLength = juce::jmax(
         noteRadius * 2.0f,
         static_cast<float>(juce::jmax(0.0, note.durationBeats) * pixelsPerBeat));
-    const float capsuleLength = juce::jmin(fullLength, noteRadius * 4.0f);
+    const float capsuleLength = juce::jmin(fullLength, noteRadius * 3.0f);
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
                                       capsuleLength, noteRadius * 2.0f);
 
@@ -412,8 +413,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     const float flash = flashIntensityFor(noteIndex, nowMs);
     if (flash > 0.001f)
     {
-        const auto glow = body.expanded(noteRadius * (0.25f + 0.35f * flash));
-        g.setColour(UiColors::accent.withAlpha(0.35f * flash));
+        const auto glow = body.expanded(noteRadius * (0.25f + 0.45f * flash));
+        g.setColour(UiColors::accent.withAlpha(0.55f * flash));
         g.fillRoundedRectangle(glow, noteRadius * 1.2f);
     }
 
@@ -425,8 +426,11 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.fillRoundedRectangle(body.expanded(5.0f), noteRadius + 5.0f);
     }
 
+    // On a hit the whole note background lights up, not just the outline: the
+    // finger colour is washed to near-white and the gold halo above sells the
+    // Guitar Hero-style flash.
     const auto fill = flash > 0.001f
-        ? colour.interpolatedWith(juce::Colours::white, 0.75f * flash)
+        ? colour.interpolatedWith(juce::Colours::white, 0.95f * flash)
         : (isPast ? colour.withAlpha(0.25f) : colour);
 
     g.setColour(fill);
@@ -456,12 +460,12 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.drawRoundedRectangle(body, noteRadius, 1.6f);
     }
 
-    // The gold ring marks the note to play next, even before it reaches the
-    // playhead, while the fill keeps the finger colour. A narrow +/- 0.10 beat
-    // window made the highlight invisible on dense charts.
+    // The gold ring marks only the single current/next note, at its own time.
+    // The previous distance window caught several upcoming notes at once, so
+    // most of the chart looked highlighted before the playhead reached it.
     const bool isTarget = ! note.isMuted
-        && distance <= 0.75
-        && distance >= -juce::jmax(0.35, note.durationBeats * 0.5);
+        && targetStartBeat >= 0.0
+        && std::abs(note.startBeat - targetStartBeat) < 1.0e-4;
 
     if (isTarget)
     {
@@ -781,8 +785,10 @@ void TablatureComponent::paint(juce::Graphics& g)
     const int gapCount = juce::jmax(1, stringCount - 1);
     const float gapCountF = static_cast<float>(gapCount);
 
-    layoutStringSpacing = juce::jlimit(stringCount > 6 ? 14.0f : 18.0f,
-                                       56.0f,
+    // Keep the six-string staff compact: the old 56 px maximum pushed the
+    // strings far apart and made the tablature card feel oversized.
+    layoutStringSpacing = juce::jlimit(stringCount > 6 ? 11.0f : 13.0f,
+                                       22.0f,
                                        available / gapCountF);
 
     const float staffHeight = layoutStringSpacing * gapCountF;
@@ -819,9 +825,31 @@ void TablatureComponent::paint(juce::Graphics& g)
     // a large disc that covered the next one on fast runs. The head now stays
     // compact; duration is shown by a capped capsule plus a thin tail.
     const float noteRadius =
-        juce::jlimit(6.5f, 12.5f, layoutStringSpacing * 0.24f);
+        juce::jlimit(6.0f, 9.5f, layoutStringSpacing * 0.30f);
 
     g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
+
+    // Exactly one current target: the note under the playhead, or the one
+    // starting within a frame. Notes further ahead must not glow early.
+    double targetStartBeat = -1.0;
+
+    for (const auto& note : notes)
+    {
+        if (note.isMuted)
+            continue;
+
+        if (note.startBeat + note.durationBeats <= playheadBeat - 0.02)
+            continue;
+
+        if (note.startBeat <= playheadBeat + 0.02)
+        {
+            targetStartBeat = note.startBeat;
+            break;
+        }
+
+        if (note.startBeat > playheadBeat + 0.02)
+            break;
+    }
 
     if (pixelsPerBeat > 0.0 && ! notes.empty())
     {
@@ -857,7 +885,8 @@ void TablatureComponent::paint(juce::Graphics& g)
                 - juce::jlimit(0, stringCount - 1, it->stringIndex);
             const float y = layoutFirstStringY + displayRow * layoutStringSpacing;
             drawNote(g, *it, x, y, noteRadius,
-                     static_cast<int>(std::distance(notes.begin(), it)), nowMs);
+                     static_cast<int>(std::distance(notes.begin(), it)), nowMs,
+                     targetStartBeat);
 
             // Slide: the line connects the two note heads only when the chart
             // stores a destination fret and the next note on the same string is

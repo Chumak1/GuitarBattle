@@ -124,7 +124,8 @@ private:
         float y,
         float noteRadius,
         int noteIndex,
-        double nowMs);
+        double nowMs,
+        double targetStartBeat);
 
     /** Slide glyph (docs/TAB_NOTATION.md): a diagonal line to the destination
         note head, or the short variant when the slide has no destination. */

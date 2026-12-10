@@ -996,6 +996,10 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartOffsetsLoaded = true;
 
                 MidiParser::fitChartToTuning(parsedNotes, currentTuning);
+                // A chart without an explicit Guitar Pro finger gets a sensible
+                // hand-position finger after the notes are fitted to the
+                // player's neck, so the tablature colours stay meaningful.
+                TabChart::assignFingers(parsedNotes);
 
                 appendAudioDebugLog("CHART OK notes="
                                     + juce::String(static_cast<int>(parsedNotes.size()))
