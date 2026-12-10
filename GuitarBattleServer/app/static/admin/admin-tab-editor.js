@@ -223,7 +223,7 @@
             </div>
 
             <div class="tab-editor-hint small text-secondary">
-              Клик по ноте — выбрать. Клик по пустому месту в табах — точка старта
+              Клик по ноте — выбрать и перейти к ней. Клик по пустому месту в табах — точка старта
               (с какого места играть). «B» — режим добавления нот: клик по строке
               ставит ноту, повторное «B» возвращает в режим воспроизведения.
               Space — пауза/продолжить, R — с начала, Esc — выйти из добавления.
@@ -269,7 +269,8 @@
                 сдвинутся вместе, а интро стемов останется на месте. Shift — шаг
                 целым тактом. Сохранение сдвигает ноты и перегенерирует MIDI.
                 Space — пауза/продолжить, R — играть с выбранного места, B — режим
-                добавления нот, клик по табам — новая точка старта.
+                добавления нот, клик по табам — новая точка старта. Клик по линейке
+                тактов или по любой аудиодорожке тоже переносит старт в это место.
               </div>
             </div>
           </div>
@@ -853,12 +854,20 @@
   }
 
   function onPointerUp(event) {
-    if (!state.drag) return;
+    const drag = state.drag;
+    if (!drag) return;
     state.drag = null;
     try {
       state.elements.svg.releasePointerCapture(event.pointerId);
     } catch (error) {
       /* the pointer may already be released */
+    }
+
+    // A click on a note (no drag) also moves the playhead/start marker there,
+    // so Space plays from that note. Add mode keeps clicks for editing only.
+    if (event.type === "pointerup" && !drag.moved && !state.addMode) {
+      const note = noteById(drag.id);
+      if (note) setPlayStart(Number(note.start_beat) || 0);
     }
   }
 
@@ -1815,11 +1824,31 @@
       }
 
       const key = lane.file.id || lane.file.download_url;
-      // One bucket per ~2 px is plenty for a 56 px lane; the cap keeps a
-      // zoomed-in 14k px timeline from building a multi-megabyte SVG path.
-      const buckets = Math.min(2000, Math.max(8, Math.floor(width / 2)));
+
+      // The waveform must live on the same beat scale as the tab grid and the
+      // playhead: a 30-second stem is 60 beats at 120 BPM, not the whole chart.
+      // Stretching it to the timeline width made it look slower than the tabs.
+      const bpm = Number(chart.tempo) > 0 ? Number(chart.tempo) : 120;
+      const audioBeats = Math.min(total, (buffer.duration * bpm) / 60);
+      const waveWidth = Math.max(2, audioBeats * px);
+
+      // One bucket per ~2 px of the audio, not of the whole timeline.
+      const buckets = Math.min(2000, Math.max(8, Math.floor(waveWidth / 2)));
       const peaks = peaksFor(key, buffer, buckets);
-      const bucketWidth = width / buckets;
+      const bucketWidth = waveWidth / buckets;
+
+      // Dim tail after the audio ends: the lane stays visible for the rest of
+      // the chart, but the waveform stops where the sound stops.
+      if (waveWidth < width - 1) {
+        parts.push(
+          `<rect x="${waveWidth.toFixed(1)}" y="${top}" width="${(width - waveWidth).toFixed(1)}"
+                 height="${TL.laneH}" fill="rgba(0,0,0,0.22)"></rect>`
+        );
+        parts.push(
+          `<line x1="${waveWidth.toFixed(1)}" y1="${top}" x2="${waveWidth.toFixed(1)}"
+                 y2="${top + TL.laneH}" stroke="rgba(255,255,255,0.16)" stroke-width="1"></line>`
+        );
+      }
 
       // Filled mirrored envelope: top edge left→right, bottom edge right→left,
       // closed. This fills the lane and reads like a DAW waveform instead of
@@ -1836,7 +1865,7 @@
       }
 
       parts.push(
-        `<line x1="0" y1="${mid}" x2="${width}" y2="${mid}"
+        `<line x1="0" y1="${mid}" x2="${waveWidth.toFixed(1)}" y2="${mid}"
                stroke="rgba(255,255,255,0.10)" stroke-width="1"></line>`
       );
       parts.push(
@@ -2380,20 +2409,41 @@
     drawTimeline();
   }
 
+  function seekFromTimelineX(x) {
+    const maxBeat = Math.max(0, state.timeline.totalBeats || timelineTotalBeats());
+    const beat = Math.min(maxBeat, snapBeat(x / pixelsPerBeat()));
+    setPlayStart(beat);
+  }
+
   function onTimelinePointerDown(event) {
     if (!state.chart) return;
     const rect = state.elements.tlSvg.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
-    const top = timelineTabsTop();
-    if (y < top || y > top + TL.tabsH) return;
+    const tabsTop = timelineTabsTop();
+    const inTabs = y >= tabsTop && y <= tabsTop + TL.tabsH;
+    const inTimeline = y >= 0 && y <= tabsTop + TL.tabsH + 8;
+    if (!inTimeline) return;
 
     event.preventDefault();
+
+    // Ruler and audio lanes: a click is a seek on that beat.
+    if (!inTabs) {
+      seekFromTimelineX(x);
+      return;
+    }
+
+    // TABS lane: a drag shifts the chart, a click without movement seeks.
     const base = new Map();
     for (const note of state.chart.notes) {
       base.set(note.id, Number(note.start_beat) || 0);
     }
-    state.timeline.drag = { startX: x, base, applied: 0 };
+    state.timeline.drag = {
+      startX: x,
+      base,
+      applied: 0,
+      moved: false,
+    };
     try {
       state.elements.tlSvg.setPointerCapture(event.pointerId);
     } catch (error) {
@@ -2406,6 +2456,9 @@
     if (!drag) return;
     const rect = state.elements.tlSvg.getBoundingClientRect();
     const x = event.clientX - rect.left;
+    // A small movement is still a click, not a chart drag.
+    if (!drag.moved && Math.abs(x - drag.startX) < 4) return;
+    drag.moved = true;
     const beats = (x - drag.startX) / pixelsPerBeat();
     const snap = event.shiftKey ? beatsPerMeasure() : 0.25;
     const delta = Math.round(beats / snap) * snap;
@@ -2414,7 +2467,11 @@
   }
 
   function onTimelinePointerUp(event) {
-    if (!state.timeline.drag) return;
+    const drag = state.timeline.drag;
+    if (!drag) return;
+    const rect = state.elements.tlSvg.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    if (!drag.moved) seekFromTimelineX(x);
     state.timeline.drag = null;
     try {
       state.elements.tlSvg.releasePointerCapture(event.pointerId);

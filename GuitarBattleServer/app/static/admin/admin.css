@@ -2151,6 +2151,11 @@ code {
   display: block;
   touch-action: none;
   user-select: none;
+  cursor: pointer;
+}
+
+#tlSvg:active {
+  cursor: ew-resize;
 }
 
 .tab-editor .modal-body {
