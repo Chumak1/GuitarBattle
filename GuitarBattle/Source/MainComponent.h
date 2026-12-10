@@ -1327,9 +1327,20 @@ private:
         juce::AudioBuffer<float> audio; // decoded original stem
         std::shared_ptr<juce::AudioBuffer<float>> playbackAudio; // WSOLA time-stretched, same pitch
         double sourceSampleRate = 44100.0;
+        //: Per-song start offset of this recorded track, in chart beats. Set on
+        //: the load path before playback; read atomically by the callback.
+        std::atomic<double> offsetBeats{ 0.0 };
         std::atomic<bool> loaded{ false };
     };
     std::array<ExternalAudioTrack, 4> externalAudioTracks;
+    //: Offsets of the recorded lanes from the loaded chart, in beats. Set on
+    //: the song-load path; loadSongAudio publishes them to the tracks.
+    double chartOffsetDrums = 0.0;
+    double chartOffsetBass = 0.0;
+    double chartOffsetGuitar = 0.0;
+    double chartOffsetOthers = 0.0;
+    double chartOffsetInstrumental = 0.0;
+    bool chartOffsetsLoaded = false;
     bool loadExternalAudioTrack(size_t index, const juce::File& file,
                                 bool normaliseInstrumentalPeak = false);
     void prepareExternalAudioForSpeed(double speedPercent);

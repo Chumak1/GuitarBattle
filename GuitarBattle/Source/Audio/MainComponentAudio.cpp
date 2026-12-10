@@ -2119,7 +2119,18 @@ void MainComponent::getNextAudioBlock(
                     const double tempoBpm = bpm.load(std::memory_order_relaxed);
                     if (tempoBpm <= 0.0)
                         break;
-                    const double sourcePos = songBeat
+
+                    // Per-song lane offset: a recorded track can start later
+                    // than the chart. It stays silent until its offset, then
+                    // plays from the buffer start; the chart/tabs/scoring never
+                    // shift with it.
+                    const double trackOffsetBeats =
+                        track.offsetBeats.load(std::memory_order_relaxed);
+                    const double shiftedBeat = songBeat - trackOffsetBeats;
+                    if (shiftedBeat < 0.0)
+                        continue;
+
+                    const double sourcePos = shiftedBeat
                         * track.sourceSampleRate * 60.0 / tempoBpm;
                     if (sourcePos >= static_cast<double>(playbackAudio->getNumSamples() - 1))
                         break;

@@ -907,6 +907,19 @@ bool MainComponent::loadSongAudio(const SongEntry& song)
         if (song.rhythmGuitar.existsAsFile()) loadExternalAudioTrack(2, song.rhythmGuitar);
         if (song.others.existsAsFile()) loadExternalAudioTrack(3, song.others);
     }
+
+    // Per-song chart offsets: each recorded lane starts that many beats later.
+    // Published before the stretched buffers are, so the callback never sees a
+    // half-switched state.
+    externalAudioTracks[0].offsetBeats.store(
+        instrumental ? chartOffsetInstrumental : chartOffsetDrums,
+        std::memory_order_relaxed);
+    externalAudioTracks[1].offsetBeats.store(
+        instrumental ? 0.0 : chartOffsetBass, std::memory_order_relaxed);
+    externalAudioTracks[2].offsetBeats.store(
+        instrumental ? 0.0 : chartOffsetGuitar, std::memory_order_relaxed);
+    externalAudioTracks[3].offsetBeats.store(
+        instrumental ? 0.0 : chartOffsetOthers, std::memory_order_relaxed);
     // Read by the audio callback to pick the instrumental gain. Set before the
     // stretch buffers are published, so no half-switched state is audible.
     instrumentalBackingActive.store(instrumental, std::memory_order_release);
@@ -975,6 +988,12 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartOriginalTuning = chart.originalLabel;
                 chartTotalBeats = chart.totalBeats;
                 chartAudioVolumes = chart.audioVolumes;
+                chartOffsetDrums = chart.audioOffsets.drums;
+                chartOffsetBass = chart.audioOffsets.bass;
+                chartOffsetGuitar = chart.audioOffsets.guitar;
+                chartOffsetOthers = chart.audioOffsets.others;
+                chartOffsetInstrumental = chart.audioOffsets.instrumental;
+                chartOffsetsLoaded = true;
 
                 MidiParser::fitChartToTuning(parsedNotes, currentTuning);
 
@@ -997,6 +1016,18 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
         appendAudioDebugLog("MIDI LOAD FAILED " + found->soloMidi.getFullPathName());
         DBG("MIDI load failed: " + found->soloMidi.getFullPathName());
         return false;
+    }
+
+    if (!chartLoaded)
+    {
+        // A MIDI-only song has no chart offsets: recorded lanes start with the
+        // chart (old behaviour).
+        chartOffsetDrums = 0.0;
+        chartOffsetBass = 0.0;
+        chartOffsetGuitar = 0.0;
+        chartOffsetOthers = 0.0;
+        chartOffsetInstrumental = 0.0;
+        chartOffsetsLoaded = false;
     }
 
     if (parsedNotes.empty())

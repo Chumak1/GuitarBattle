@@ -224,6 +224,16 @@ namespace TabChart
         float instrumental = -1.0f;
     };
 
+    struct AudioOffsets
+    {
+        // Start offset of each recorded lane in beats; 0 = at the chart start.
+        double drums = 0.0;
+        double bass = 0.0;
+        double guitar = 0.0;
+        double others = 0.0;
+        double instrumental = 0.0;
+    };
+
     struct Document
     {
         std::vector<TabNote> notes;
@@ -235,6 +245,7 @@ namespace TabChart
         //: chart does not declare one; the notes then define the length).
         double totalBeats = 0.0;
         AudioVolumes audioVolumes;
+        AudioOffsets audioOffsets;
         //: Original tuning in the client layout (0 = low E), i.e. the tuning
         //: the song was written in. The tablature/scoring are fitted to the
         //: player's tuning after parsing.
@@ -290,6 +301,23 @@ namespace TabChart
             result.audioVolumes = { read ("drums"), read ("bass"),
                                     read ("guitar"), read ("others"),
                                     read ("instrumental") };
+        }
+
+        // Per-role start offsets in beats (0..64). Missing = 0.
+        if (const auto offsets = document.getProperty ("audio_offsets", juce::var());
+            offsets.isObject())
+        {
+            const auto readOffset = [&offsets] (const char* role) -> double
+            {
+                const auto value = offsets.getProperty (role, juce::var());
+                if (value.isVoid() || value.isUndefined())
+                    return 0.0;
+                return juce::jlimit (0.0, 64.0, static_cast<double> (value));
+            };
+
+            result.audioOffsets = { readOffset ("drums"), readOffset ("bass"),
+                                    readOffset ("guitar"), readOffset ("others"),
+                                    readOffset ("instrumental") };
         }
 
         if (const auto* signature = document.getProperty ("time_signature", juce::var()).getArray())

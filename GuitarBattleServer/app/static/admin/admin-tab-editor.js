@@ -96,6 +96,39 @@
     state.chart.audio_volumes[role] = Math.max(0, Math.min(1, Number(value) || 0));
   }
 
+  //: Per-role start offset in beats (0..64). Positive = the audio starts later
+  //: than the chart; the chart/tabs/scoring never move with it.
+  const MAX_AUDIO_OFFSET_BEATS = 64;
+
+  function chartOffset(role) {
+    const map = (state.chart && state.chart.audio_offsets) || {};
+    const value = Number(map[role]);
+    return Number.isFinite(value)
+      ? Math.max(0, Math.min(MAX_AUDIO_OFFSET_BEATS, value))
+      : 0;
+  }
+
+  function setChartOffset(role, beats) {
+    if (!state.chart) return;
+    if (!state.chart.audio_offsets || typeof state.chart.audio_offsets !== "object") {
+      state.chart.audio_offsets = {};
+    }
+    state.chart.audio_offsets[role] = Math.max(
+      0,
+      Math.min(MAX_AUDIO_OFFSET_BEATS, Math.round((Number(beats) || 0) * 1000) / 1000)
+    );
+  }
+
+  function formatOffset(offset) {
+    if (!(offset > 0)) return "0";
+    const bar = beatsPerMeasure();
+    const bars = offset / bar;
+    if (Math.abs(bars - Math.round(bars)) < 1e-6) {
+      return `+${Math.round(bars)} такт.`;
+    }
+    return `+${Math.round(offset * 100) / 100} бит`;
+  }
+
   const state = {
     songId: null,
     songTitle: "",
@@ -478,6 +511,13 @@
       const lane = state.timeline.lanes.find((item) => item.role === role);
       if (lane && lane.gainNode) lane.gainNode.gain.value = value;
       markDirty();
+    });
+    el.tlLabels.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-reset-offset]");
+      if (!button || !state.chart) return;
+      setChartOffset(button.dataset.resetOffset, 0);
+      markDirty();
+      drawTimeline();
     });
 
     // The tab grid and the timeline share one beat scale: scrolling either one
@@ -1312,6 +1352,11 @@
       for (const role of AUDIO_VOLUME_ROLES) {
         body.audio_volumes[role] = chartVolume(role);
       }
+      // Lane start offsets (0..64 beats); the tabs/scoring never move with it.
+      body.audio_offsets = {};
+      for (const role of AUDIO_VOLUME_ROLES) {
+        body.audio_offsets[role] = chartOffset(role);
+      }
       const response = await api(`/admin/songs/${state.songId}/chart`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1993,22 +2038,35 @@
       const bpm = Number(chart.tempo) > 0 ? Number(chart.tempo) : 120;
       const audioBeats = Math.min(total, (buffer.duration * bpm) / 60);
       const waveWidth = Math.max(2, audioBeats * px);
+      // The lane starts where the chart says the recorded audio starts; the
+      // offset never moves the tabs, the ruler or the playhead.
+      const offsetBeats = chartOffset(lane.role);
+      const startX = offsetBeats * px;
 
       // One bucket per ~2 px of the audio, not of the whole timeline.
       const buckets = Math.min(2000, Math.max(8, Math.floor(waveWidth / 2)));
       const peaks = peaksFor(key, buffer, buckets);
       const bucketWidth = waveWidth / buckets;
 
+      if (startX > 0.5) {
+        parts.push(
+          `<line x1="${startX.toFixed(1)}" y1="${top}" x2="${startX.toFixed(1)}"
+                 y2="${top + TL.laneH}" stroke="rgba(255,255,255,0.22)" stroke-width="1"></line>`
+        );
+      }
+
       // Dim tail after the audio ends: the lane stays visible for the rest of
       // the chart, but the waveform stops where the sound stops.
-      if (waveWidth < width - 1) {
+      if (startX + waveWidth < width - 1) {
         parts.push(
-          `<rect x="${waveWidth.toFixed(1)}" y="${top}" width="${(width - waveWidth).toFixed(1)}"
+          `<rect x="${(startX + waveWidth).toFixed(1)}" y="${top}"
+                 width="${(width - startX - waveWidth).toFixed(1)}"
                  height="${TL.laneH}" fill="rgba(0,0,0,0.22)"></rect>`
         );
         parts.push(
-          `<line x1="${waveWidth.toFixed(1)}" y1="${top}" x2="${waveWidth.toFixed(1)}"
-                 y2="${top + TL.laneH}" stroke="rgba(255,255,255,0.16)" stroke-width="1"></line>`
+          `<line x1="${(startX + waveWidth).toFixed(1)}" y1="${top}"
+                 x2="${(startX + waveWidth).toFixed(1)}" y2="${top + TL.laneH}"
+                 stroke="rgba(255,255,255,0.16)" stroke-width="1"></line>`
         );
       }
 
@@ -2019,7 +2077,7 @@
       let bottomPath = "";
       for (let i = 0; i < buckets; i += 1) {
         const amplitude = Math.max(0, Math.min(1, peaks[i])) * half;
-        const x = ((i + 0.5) * bucketWidth).toFixed(1);
+        const x = (startX + (i + 0.5) * bucketWidth).toFixed(1);
         const topY = (mid - amplitude).toFixed(1);
         const bottomY = (mid + amplitude).toFixed(1);
         topPath += (i === 0 ? "M" : "L") + `${x},${topY}`;
@@ -2027,8 +2085,8 @@
       }
 
       parts.push(
-        `<line x1="0" y1="${mid}" x2="${waveWidth.toFixed(1)}" y2="${mid}"
-               stroke="rgba(255,255,255,0.10)" stroke-width="1"></line>`
+        `<line x1="${startX.toFixed(1)}" y1="${mid}" x2="${(startX + waveWidth).toFixed(1)}"
+               y2="${mid}" stroke="rgba(255,255,255,0.10)" stroke-width="1"></line>`
       );
       parts.push(
         `<path d="${topPath}${bottomPath}Z" fill="#5fbf9a" fill-opacity="0.62"
@@ -2086,9 +2144,12 @@
     const labelRows = [`<div class="tl-label-row" style="height:${TL.rulerH}px">ТАКТЫ</div>`];
     for (const lane of lanes) {
       const volume = Math.round(chartVolume(lane.role) * 100);
+      const offset = chartOffset(lane.role);
       labelRows.push(
         `<div class="tl-label-row tl-lane-label" style="height:${TL.laneH}px">
            <span class="tl-lane-name">${escapeHtml(lane.label)}</span>
+           <button type="button" class="tl-offset-reset" data-reset-offset="${escapeHtml(lane.role)}"
+                   title="Сдвиг дорожки; нажмите, чтобы сбросить">${escapeHtml(formatOffset(offset))}</button>
            <input type="range" class="tl-lane-volume" min="0" max="100" step="1"
                   value="${volume}" data-volume-role="${escapeHtml(lane.role)}"
                   aria-label="Громкость ${escapeHtml(lane.label)}">
@@ -2337,18 +2398,29 @@
 
       for (const lane of state.timeline.lanes) {
         if (!lane.buffer) continue;
-        // A seek starts every stem at the same musical position; a stem that
-        // already ended before the start point is skipped.
-        if (fromSeconds >= lane.buffer.duration) continue;
+        // The recorded lane may start later than the chart: launch it at its
+        // own beat, and if the seek is already past that beat, enter the
+        // buffer at the matching position.
+        const laneStartSeconds = secondsForBeat(chartOffset(lane.role));
+        const playFrom = fromSeconds - laneStartSeconds;
+        if (playFrom >= lane.buffer.duration) continue;
+        const sourceStart = startAt + Math.max(0, -playFrom);
+        const bufferOffset = Math.max(
+          0,
+          Math.min(lane.buffer.duration - 0.01, playFrom)
+        );
         const source = ctx.createBufferSource();
         source.buffer = lane.buffer;
         const gain = ctx.createGain();
         gain.gain.value = chartVolume(lane.role);
         source.connect(gain).connect(Audio.master);
-        source.start(startAt, fromSeconds);
+        source.start(sourceStart, bufferOffset);
         sources.push(source);
         lane.gainNode = gain;
-        endSeconds = Math.max(endSeconds, lane.buffer.duration - fromSeconds);
+        endSeconds = Math.max(
+          endSeconds,
+          Math.max(0, laneStartSeconds + lane.buffer.duration - fromSeconds)
+        );
       }
 
       let chartSeconds = 0;
@@ -2645,23 +2717,36 @@
 
     event.preventDefault();
 
-    // Ruler and audio lanes: a click is a seek on that beat.
-    if (!inTabs) {
-      seekFromTimelineX(x);
-      return;
+    if (inTabs) {
+      // TABS lane: a drag shifts the chart notes, a click without movement
+      // seeks.
+      const base = new Map();
+      for (const note of state.chart.notes) {
+        base.set(note.id, Number(note.start_beat) || 0);
+      }
+      state.timeline.drag = { kind: "tabs", startX: x, base, applied: 0, moved: false };
+    } else {
+      // Audio lane row: drag moves only this lane's start offset; the ruler
+      // (above the first lane) still seeks on click.
+      const laneGap = TL.laneH + TL.gap;
+      const laneIndex = Math.floor((y - TL.rulerH) / laneGap);
+      const lanes = state.timeline.lanes;
+      if (y >= TL.rulerH && laneIndex >= 0 && laneIndex < lanes.length) {
+        const role = lanes[laneIndex].role;
+        state.timeline.drag = {
+          kind: "lane",
+          role,
+          startX: x,
+          base: chartOffset(role),
+          applied: 0,
+          moved: false,
+        };
+      } else {
+        seekFromTimelineX(x);
+        return;
+      }
     }
 
-    // TABS lane: a drag shifts the chart, a click without movement seeks.
-    const base = new Map();
-    for (const note of state.chart.notes) {
-      base.set(note.id, Number(note.start_beat) || 0);
-    }
-    state.timeline.drag = {
-      startX: x,
-      base,
-      applied: 0,
-      moved: false,
-    };
     try {
       state.elements.tlSvg.setPointerCapture(event.pointerId);
     } catch (error) {
@@ -2674,12 +2759,23 @@
     if (!drag) return;
     const rect = state.elements.tlSvg.getBoundingClientRect();
     const x = event.clientX - rect.left;
-    // A small movement is still a click, not a chart drag.
+    // A small movement is still a click, not a drag.
     if (!drag.moved && Math.abs(x - drag.startX) < 4) return;
     drag.moved = true;
+
     const beats = (x - drag.startX) / pixelsPerBeat();
     const snap = event.shiftKey ? beatsPerMeasure() : 0.25;
     const delta = Math.round(beats / snap) * snap;
+
+    if (drag.kind === "lane") {
+      const next = Math.max(0, Math.min(MAX_AUDIO_OFFSET_BEATS, drag.base + delta));
+      if (Math.abs(next - chartOffset(drag.role)) < 0.001) return;
+      setChartOffset(drag.role, next);
+      markDirty();
+      drawTimeline();
+      return;
+    }
+
     if (Math.abs(delta - drag.applied) < 0.001) return;
     shiftChartTo(delta, drag);
   }

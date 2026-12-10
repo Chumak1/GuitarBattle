@@ -2202,3 +2202,21 @@ code {
   font-size: 0.58rem;
   text-align: right;
 }
+
+/* Lane start offset badge/reset in the timeline label column. */
+.tl-offset-reset {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.56rem;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+}
+
+.tl-offset-reset:hover {
+  color: #ffc107;
+  border-color: rgba(255, 193, 7, 0.5);
+}
