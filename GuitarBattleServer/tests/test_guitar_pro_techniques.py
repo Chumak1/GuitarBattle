@@ -318,55 +318,42 @@ def test_slide_never_replaces_a_hammer_on_target():
 # ---------------------------------------------------------------------------
 # Ties
 # ---------------------------------------------------------------------------
-def test_tie_extends_the_contiguous_origin():
+def test_tie_head_is_kept_as_a_note_with_the_flag():
+    """Guitar Pro prints the same fret again: the chart keeps both heads."""
     data = _build_gpif(
         bars=[[(0, [0]), (0, [1])]],
         notes=[_note(0, 0), _note(0, 0, tie=True)],
     )
 
     notes = _strings_notes(_parse_gpif(data))
-    assert len(notes) == 1
-    assert notes[0].start_beat == pytest.approx(0.0)
-    assert notes[0].duration_beats == pytest.approx(2.0)
+    assert len(notes) == 2
+    assert [note.tied for note in notes] == [False, True]
+    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0])
+    # Neither head is stretched: every note keeps its written duration.
+    assert [note.duration_beats for note in notes] == pytest.approx([1.0, 1.0])
+    assert [note.fret for note in notes] == [0, 0]
 
 
-def test_tie_spans_a_gap_and_extends_the_origin():
-    """A tie head is re-written whenever the chord changes, so it may be far.
-
-    ``02 SHREZZERS Mystery 666.gp4`` holds D10 from beat 4.0 to 8.0 with tie
-    heads at 6.0/6.5/7.0/7.5/7.75 while other strings play in between; the
-    origin must cover the gap instead of the tie becoming a second attack.
-    """
+def test_tie_heads_keep_their_written_position_and_duration():
+    """A chain of heads is written out exactly as the file has it."""
     data = _build_gpif(
-        bars=[[(0, [0]), (0, [1]), (0, [2])]],
+        bars=[[(0, [0]), (0, [1]), (0, [2]), (0, [3])]],
         notes=[
-            _note(0, 0),
             _note(0, 5),
-            _note(0, 0, tie=True),  # tie head at beat 2, two beats after the attack
+            _note(0, 5, tie=True),
+            _note(0, 5, tie=True),
+            _note(0, 5, tie=True),
         ],
     )
 
     notes = _strings_notes(_parse_gpif(data))
-    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0])
-    # 0.0 -> 2.0 + 1.0: the origin is stretched over the gap.
-    assert notes[0].duration_beats == pytest.approx(3.0)
-    # The other string is untouched.
-    assert notes[1].duration_beats == pytest.approx(1.0)
+    assert len(notes) == 4
+    assert [note.tied for note in notes] == [False, True, True, True]
+    assert [round(note.start_beat, 3) for note in notes] == [0.0, 1.0, 2.0, 3.0]
+    assert all(note.duration_beats == pytest.approx(1.0) for note in notes)
 
 
-def test_a_tie_head_never_extends_a_later_note():
-    """The origin must start before the tie head, otherwise it is an orphan."""
-    data = _build_gpif(
-        bars=[[(0, [0]), (0, [1])]],
-        notes=[_note(0, 0, tie=True), _note(0, 0)],
-    )
-
-    notes = _strings_notes(_parse_gpif(data))
-    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0])
-    assert notes[0].duration_beats == pytest.approx(1.0)
-
-
-def test_tie_without_any_origin_is_kept_as_an_attack():
+def test_tie_head_without_an_origin_is_kept_and_flagged():
     """GP stores ties whose origin sits in a voice that is not imported."""
     data = _build_gpif(
         bars=[[(0, [0])]],
@@ -376,10 +363,11 @@ def test_tie_without_any_origin_is_kept_as_an_attack():
     notes = _strings_notes(_parse_gpif(data))
     assert len(notes) == 1
     assert notes[0].start_beat == pytest.approx(0.0)
+    assert notes[0].tied is True
 
 
-def test_tie_merges_an_origin_more_than_eight_notes_back():
-    """A chord between origin and destination must not hide the origin."""
+def test_tie_does_not_hide_the_chord_between_origin_and_head():
+    """A chord between the attack and the tie head is untouched."""
     origin = _note(5, 0)  # low E, whole bar
     bar0_decoys = [_note(string, string) for string in range(5)]
     bar1_decoys = [_note(string, string + 2) for string in range(5)]
@@ -388,25 +376,25 @@ def test_tie_merges_an_origin_more_than_eight_notes_back():
     data = _build_gpif(
         bars=[
             [(1, [0, 1, 2, 3, 4, 5])],  # whole note + five-string chord
-            [(0, [6, 7, 8, 9, 10, 11])],  # next bar, the tie closes here
+            [(0, [6, 7, 8, 9, 10, 11])],  # next bar, the tie head
         ],
         notes=[origin, *bar0_decoys, *bar1_decoys, destination],
     )
 
     document = _parse_gpif(data)
+    assert len(document.notes) == 12
     low_e = [
         note for note in document.notes if note.string == 5 and note.midi_note == 40
     ]
-    assert len(low_e) == 1
-    assert low_e[0].duration_beats == pytest.approx(5.0)  # 4 beats + the tie
-    # Every other note survives: the merge removes nothing but the duplicate.
-    assert len(document.notes) == 11
+    assert len(low_e) == 2
+    assert [note.tied for note in low_e] == [False, True]
+    assert low_e[0].duration_beats == pytest.approx(4.0)  # not stretched
 
 
 # ---------------------------------------------------------------------------
 # GP5 ties (PyGuitarPro path)
 # ---------------------------------------------------------------------------
-def test_gp5_tie_extends_the_contiguous_origin():
+def test_gp5_tie_head_keeps_the_flag():
     data = _build_gp5(
         notes=[
             (5, 1, guitarpro.NoteType.normal, None),
@@ -415,15 +403,17 @@ def test_gp5_tie_extends_the_contiguous_origin():
     )
 
     document = parse_guitar_pro_document(data, "tie.gp5")
-    assert len(document.notes) == 1
-    assert document.notes[0].duration_beats == pytest.approx(2.0)
+    assert len(document.notes) == 2
+    assert [note.tied for note in document.notes] == [False, True]
+    assert [note.duration_beats for note in document.notes] == pytest.approx([1.0, 1.0])
 
 
-def test_gp5_tie_without_an_origin_is_kept():
+def test_gp5_tie_head_without_an_origin_is_kept():
     data = _build_gp5(notes=[(5, 1, guitarpro.NoteType.tie, None)])
 
     document = parse_guitar_pro_document(data, "orphan-tie.gp5")
     assert len(document.notes) == 1
     assert document.notes[0].start_beat == pytest.approx(0.0)
+    assert document.notes[0].tied is True
     # The file's second string (B, open 59) with fret 5.
     assert document.notes[0].midi_note == 64

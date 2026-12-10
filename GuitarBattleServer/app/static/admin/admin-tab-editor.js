@@ -945,6 +945,40 @@
     );
   }
 
+  /** Tie chains of a sorted note list: origin note -> end beat of its heads. */
+  function tieEndBeats(notes) {
+    const ends = new Map();
+    const origins = new Map();
+    for (const note of notes) {
+      const key = `${note.string}|${Number(note.fret)}`;
+      if (note.tied) {
+        const origin = origins.get(key);
+        if (origin) {
+          const end = Number(note.start_beat) + (Number(note.duration_beats) || 0);
+          ends.set(origin, Math.max(ends.get(origin) || 0, end));
+        }
+        continue;
+      }
+      origins.set(key, note);
+    }
+    return ends;
+  }
+
+  /** Previous note on the same string and fret: the origin of a tie arc. */
+  function tiedOrigin(note, notes) {
+    let origin = null;
+    for (const candidate of notes) {
+      if (candidate === note) continue;
+      if (candidate.string !== note.string) continue;
+      if (Number(candidate.fret) !== Number(note.fret)) continue;
+      if (Number(candidate.start_beat) >= Number(note.start_beat) - 1e-6) continue;
+      if (!origin || Number(candidate.start_beat) > Number(origin.start_beat)) {
+        origin = candidate;
+      }
+    }
+    return origin;
+  }
+
   /** The destination note of a slide: the next note on the same string. */
   function slideDestination(note, notes) {
     for (const candidate of notes) {
@@ -1126,6 +1160,27 @@
                  font-family="inherit">${bendLabel(note.bend_semitones)}</text>`
         );
       }
+
+      // Tie: Guitar Pro prints the same fret again and joins the two heads
+      // with a shallow arc. The tied head keeps its digit and is not another
+      // attack (the client leaves it out of scoring).
+      if (note.tied) {
+        const origin = tiedOrigin(note, notes);
+        if (origin) {
+          const startX = noteX(origin.start_beat);
+          const fromX = startX + NOTE_RADIUS * 0.4;
+          const toX = x - NOTE_RADIUS * 0.4;
+          if (toX > fromX + 2) {
+            const peak = y - NOTE_RADIUS * 0.9;
+            const shoulder = y - NOTE_RADIUS * 0.15;
+            parts.push(
+              `<path d="M${fromX},${shoulder} Q${(fromX + toX) / 2},${peak} ${toX},${shoulder}"
+                     fill="none" stroke="rgba(235,242,250,0.7)" stroke-width="1.2"
+                     stroke-linecap="round"></path>`
+            );
+          }
+        }
+      }
     }
 
     // Start marker: where Space/R playback begins. Distinct from the gold
@@ -1168,8 +1223,12 @@
     }
     const total = chart.notes.length;
     const dead = chart.notes.filter((note) => note.dead).length;
+    // A tie head is written (and printed by Guitar Pro) but not a new attack:
+    // the game does not score it, so it must not count as a scoring note.
+    const tied = chart.notes.filter((note) => note.tied && !note.dead).length;
     const bars = Math.max(1, Math.ceil(totalBeats() / beatsPerMeasure()));
-    el.stats.textContent = `тактов: ${bars} · ${total} нот · ${total - dead} в скоринге · ${dead} dead`
+    el.stats.textContent = `тактов: ${bars} · ${total} нот (${tied} тие)`
+      + ` · ${total - dead - tied} в скоринге · ${dead} dead`
       + (state.readinessText ? ` · ${state.readinessText}` : "");
     el.revision.textContent = `revision ${state.revision} · song v${state.songVersion}${state.dirty ? " · не сохранено" : ""}`;
 
@@ -1408,6 +1467,8 @@
       bend_semitones: 0,
       bend_reach_beats: 0,
       dead: false,
+      // A note drawn by hand is an attack; ties only come from the file.
+      tied: false,
     };
     chart.notes.push(note);
     state.selectedId = id;
@@ -2292,9 +2353,19 @@
         .sort((a, b) => a.start_beat - b.start_beat);
       let lastEnd = startTime;
 
+      // A tied head is not a new attack: it extends the sound of the note it
+      // continues, exactly like the rendered MIDI. Collect the tie chains
+      // first, then schedule only the attacks.
+      const tieEnds = tieEndBeats(notes);
+
       for (const note of notes) {
+        if (note.tied) continue; // continues the previous sound, no new strike
         const startBeat = Number(note.start_beat) || 0;
-        const durationBeats = Number(note.duration_beats) || 0.25;
+        let durationBeats = Number(note.duration_beats) || 0.25;
+        const tiedEnd = tieEnds.get(note);
+        if (tiedEnd != null) {
+          durationBeats = Math.max(durationBeats, tiedEnd - startBeat);
+        }
         if (startBeat + durationBeats <= from + 1e-6) continue;
         if (startBeat < from - 1e-6) continue;
 

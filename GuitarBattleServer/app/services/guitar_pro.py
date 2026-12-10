@@ -98,9 +98,12 @@ class GuitarProNote:
     raw_slides: list[str] = field(default_factory=list)
     #: Additive combined effects (vibrato, palm mute, ...) from the file.
     effects: list[str] = field(default_factory=list)
-    #: GPIF tie destination: merged into the previous note's duration by the
-    #: track reader instead of becoming a second note-on.
-    raw_tie: bool = False
+    #: Tie continuation (Guitar Pro ``NoteType.tie`` / ``<Tie destination>``).
+    #: The note is kept with its own written start, duration, string, fret and
+    #: velocity — Guitar Pro prints the same fret again with a tie arc — but it
+    #: is not a new attack: the chart stores the flag, the client draws the arc
+    #: and leaves the note out of scoring.
+    tied: bool = False
 
 
 @dataclass
@@ -189,65 +192,6 @@ def render_midi(document: GuitarProDocument) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Tie merging (shared by both parsers)
-# ---------------------------------------------------------------------------
-def _merge_tie_destination(
-    notes: list[GuitarProNote], destination: GuitarProNote
-) -> bool:
-    """Extend the attack a tie continues and report whether it was found.
-
-    A tie is not a note of its own: Guitar Pro sounds one attack over both
-    written note values.  The origin is the latest earlier note with the same
-    string and sounding pitch — **contiguity is not required**: a sustained
-    note is re-written as a tie destination every time the chord around it
-    changes (``02 SHREZZERS Mystery 666.gp4`` holds D10 across 4.0-8.0 with tie
-    heads at 6.0, 6.5, 7.0, 7.5, 7.75 while other strings play in between).  The
-    origin is stretched to the end of the destination, so its duration covers
-    the gap instead of the gap becoming a second attack.
-
-    The whole note list is searched (a chord can push the origin past the last
-    few entries), and the caller passes one voice only: a tie never continues a
-    note of the other voice.  ``False`` means no such attack exists in this
-    voice (another voice or track owns it): the caller keeps the note as a
-    normal attack instead of dropping it.
-    """
-    for origin in reversed(notes):
-        if origin.string != destination.string:
-            continue
-        if origin.midi_note != destination.midi_note:
-            continue
-        if origin.start_beat >= destination.start_beat - _BEAT_EPSILON:
-            continue
-        end = destination.start_beat + destination.duration_beats
-        origin.duration_beats = max(
-            origin.duration_beats, end - origin.start_beat
-        )
-        return True
-    return False
-
-
-def _resolve_ties(notes: list[GuitarProNote]) -> list[GuitarProNote]:
-    """Merge every tie destination into the attack it continues.
-
-    Ties are resolved after the whole track is read, in start order: a tie
-    destination is looked up over the *earlier* notes of the same voice, so a
-    sustained note re-written several bars later still finds its attack.  A
-    destination with no earlier attack of that string and pitch stays a normal
-    attack instead of disappearing; the caller passes one voice at a time, so a
-    tie can never extend the other voice's note.
-    """
-    ordered = sorted(notes, key=lambda note: (note.start_beat, note.string or 0))
-    merged: list[GuitarProNote] = []
-    for note in ordered:
-        if note.raw_tie:
-            if _merge_tie_destination(merged, note):
-                continue
-            note.raw_tie = False
-        merged.append(note)
-    return merged
-
-
-# ---------------------------------------------------------------------------
 # GP3/GP4/GP5 (PyGuitarPro)
 # ---------------------------------------------------------------------------
 def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
@@ -311,8 +255,8 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
         document.capo = 0
 
     #: Notes per voice slot. GP5 lays the two voices of a measure over the same
-    #: bar, and a tie continues a note of *its own* voice: resolving per slot
-    #: keeps a voice-2 tie from stretching a voice-1 attack of the same pitch.
+    #: bar, so both are read and a note keeps its own absolute start; the voice
+    #: only matters for the technique pass (a slide/H-P pair is within a voice).
     voice_notes: dict[int, list[GuitarProNote]] = {}
     for measure in getattr(track, "measures", []) or []:
         for voice_index, voice in enumerate(getattr(measure, "voices", []) or []):
@@ -331,24 +275,12 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
                 duration_beats = duration_ticks / _GP5_QUARTER_TICKS
 
                 for note in getattr(beat, "notes", []) or []:
-                    # A tie continues the previous attack of the same voice: it
-                    # is collected as a destination and merged after the whole
-                    # track is read (a tie can cross the bar line).
-                    if _legacy_note_type_name(note) == "tie":
-                        tied = _legacy_tie_to_model(
-                            note, start_beat, duration_beats
-                        )
-                        if tied is not None:
-                            tied.raw_tie = True
-                            voice_notes.setdefault(voice_index, []).append(tied)
-                        continue
-
                     parsed = _legacy_note_to_model(note, start_beat, duration_beats)
                     if parsed is not None:
                         voice_notes.setdefault(voice_index, []).append(parsed)
 
     for voice_index in sorted(voice_notes):
-        document.notes.extend(_resolve_ties(voice_notes[voice_index]))
+        document.notes.extend(voice_notes[voice_index])
     _resolve_techniques(document.notes)
     document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
     return document
@@ -388,38 +320,9 @@ def _legacy_note_type_name(note) -> str:
     return str(getattr(note_type, "name", note_type or "")).lower()
 
 
-def _legacy_tie_to_model(
-    note, start_beat: float, duration_beats: float
-) -> GuitarProNote | None:
-    """Model note for a GP5 tie destination (merged, or kept when orphaned)."""
-    try:
-        midi_note = int(note.realValue)
-        chart_string = int(note.string) - 1
-    except (TypeError, ValueError):
-        return None
-    if not 0 <= midi_note <= 127:
-        return None
-    try:
-        fret: int | None = int(note.value)
-    except (TypeError, ValueError):
-        fret = None
-    if fret is not None and not 0 <= fret <= 36:
-        fret = None
-    return GuitarProNote(
-        start_beat=start_beat,
-        duration_beats=duration_beats,
-        midi_note=midi_note,
-        velocity=int(getattr(note, "velocity", 90) or 90),
-        string=chart_string if 0 <= chart_string <= 5 else None,
-        fret=fret,
-    )
-
-
 def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | None:
     note_type = _legacy_note_type_name(note)
-    if note_type not in {"normal", "dead"}:
-        # Tied notes continue the previous note; exporting them as separate
-        # attacks would make the client demand the same pitch twice.
+    if note_type not in {"normal", "dead", "tie"}:
         return None
 
     try:
@@ -455,6 +358,10 @@ def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | N
         velocity=velocity,
         string=chart_string,
         fret=fret,
+        # A tie head is written out exactly like an attack (same fret, same
+        # position) and only carries the flag: Guitar Pro prints the fret again
+        # with a tie arc, and the client draws that arc and skips scoring.
+        tied=note_type == "tie",
     )
     if result.muted:
         result.technique = "dead"
@@ -1077,7 +984,7 @@ class _GpifReader:
                     )
         result: list[GuitarProNote] = []
         for slot in sorted(voice_notes):
-            result.extend(_resolve_ties(voice_notes[slot]))
+            result.extend(voice_notes[slot])
         return result, tuning, capo
 
     def _read_voice(
@@ -1212,10 +1119,12 @@ class _GpifReader:
             muted=muted,
             string=chart_string,
             fret=fret if fret is not None and 0 <= fret <= 36 else None,
+            # A tie head keeps its written position and fret; the flag tells
+            # the client to draw the arc and skip scoring.
+            tied=tie_destination,
         )
         if muted:
             result.technique = "dead"
-        result.raw_tie = tie_destination
         # A grace note is declared on the beat, not on the note: the same
         # ``gr`` effect the editor and the game draw.
         if grace:
@@ -1451,7 +1360,26 @@ def _build_midi(document: GuitarProDocument) -> bytes:
     add_lead(0.0, 0, mido.Message("control_change", channel=0, control=100, value=0))
     add_lead(0.0, 0, mido.Message("control_change", channel=0, control=6, value=2))
 
-    for note in document.notes:
+    # A tie head is written in the tablature but is not a new attack: it
+    # continues the sound of the note it belongs to. The chart keeps both
+    # heads; the MIDI gets one note-on at the attack and a note-off at the end
+    # of the last tie head of the chain.
+    tie_end_beats: dict[int, float] = {}
+    origin_index: dict[tuple[int | None, int], int] = {}
+    for index, note in enumerate(document.notes):
+        if note.tied:
+            origin = origin_index.get((note.string, note.midi_note))
+            if origin is not None:
+                tie_end_beats[origin] = max(
+                    tie_end_beats.get(origin, 0.0),
+                    note.start_beat + note.duration_beats,
+                )
+            continue
+        origin_index[(note.string, note.midi_note)] = index
+
+    for index, note in enumerate(document.notes):
+        if note.tied:
+            continue
         start_tick = _tick(note.start_beat)
         note_effects = set(note.effects or [])
 
@@ -1480,6 +1408,9 @@ def _build_midi(document: GuitarProDocument) -> bytes:
         ring_beats = note.duration_beats
         if not note.muted and "staccato" in note_effects:
             ring_beats = max(0.05, ring_beats * 0.5)
+        if index in tie_end_beats:
+            # The tied head continues the sound instead of re-attacking it.
+            ring_beats = max(ring_beats, tie_end_beats[index] - note.start_beat)
 
         duration_ticks = max(1, _tick(ring_beats))
         end_tick = start_tick + duration_ticks

@@ -182,22 +182,17 @@ def test_both_voices_of_a_bar_are_imported_overlaid():
     assert document.notes[[n.string for n in document.notes].index(1)].duration_beats == 2.0
 
 
-def test_a_tie_never_merges_across_voices(db_client=None):
-    """Voices are independent layers: a tie only continues its own voice.
-
-    GP keeps the two voices of a bar separate, so a ``tie`` destination in
-    voice 1 must never stretch a voice-2 note of the same string and pitch —
-    that used to swallow the other voice's attack and leave a hole in the riff.
-    """
+def test_tie_heads_are_kept_in_their_own_voice():
+    """Voices are independent layers: each head is written where the file has it."""
     score = _score(
         notes=[
-            _note(0, string=5, fret=5),            # voice 2: its own attack
-            _note(1, string=5, fret=5, tie=True),  # voice 1: a tie with no origin
+            _note(0, string=5, fret=5),            # voice 2: an attack
+            _note(1, string=5, fret=5, tie=True),  # voice 1: a tie head
         ],
         beats=[
             _beat(0, []),                 # voice 1: quarter rest on the bar line
-            _beat(1, [1]),                # voice 1: the tie destination at beat 1
-            _beat(2, [0]),                # voice 2: an unrelated attack at beat 0
+            _beat(1, [1]),                # voice 1: the tie head at beat 1
+            _beat(2, [0]),                # voice 2: an attack at beat 0
         ],
         voices=[_voice(0, [0, 1]), _voice(1, [2])],
         bars=[_bar(0, [0, 1])],
@@ -205,18 +200,16 @@ def test_a_tie_never_merges_across_voices(db_client=None):
     )
 
     document = parse_guitar_pro_document(score, "tie-voice.gp")
-    # Both notes survive: the voice-2 attack keeps its duration and the
-    # orphaned tie destination becomes a normal attack of voice 1.
     assert len(document.notes) == 2
-    by_voice = sorted(
-        (note.start_beat, note.duration_beats) for note in document.notes
+    rows = sorted(
+        (note.start_beat, note.duration_beats, note.tied)
+        for note in document.notes
     )
-    assert by_voice == [(0.0, 1.0), (1.0, 1.0)]
-    assert all(not note.raw_tie for note in document.notes)
+    assert rows == [(0.0, 1.0, False), (1.0, 1.0, True)]
 
 
-def test_tie_across_the_bar_line_merges_within_the_voice():
-    """The common case: a note held over the bar line, same voice."""
+def test_tie_head_across_the_bar_line_keeps_its_position():
+    """The common case: a note held over the bar line, written as a head."""
     score = _score(
         notes=[
             _note(0, string=5, fret=3),
@@ -230,9 +223,10 @@ def test_tie_across_the_bar_line_merges_within_the_voice():
     )
 
     document = parse_guitar_pro_document(score, "tie-barline.gp")
-    assert len(document.notes) == 1
-    assert document.notes[0].start_beat == pytest.approx(0.0)
-    assert document.notes[0].duration_beats == pytest.approx(8.0)
+    rows = sorted(
+        (note.start_beat, note.duration_beats, note.tied) for note in document.notes
+    )
+    assert rows == [(0.0, 4.0, False), (4.0, 4.0, True)]
 
 
 # ---------------------------------------------------------------------------
@@ -365,12 +359,13 @@ _RHYTHMS = [
 
 
 def test_bar_two_of_the_report_is_reproduced_note_for_note():
-    """Bar 2 = beats 4-8: G9/G8 upper dyads over a tied D10, then G0.
+    """Bar 2 = beats 4-8: G9/G8/G0 16ths over a D10 written as tie heads.
 
-    The riff is written as 16th notes in two voices. The upper voice attacks
-    every sixteenth (G9, G8, G0, G9...), the lower voice strikes D10 on the bar
-    line and holds it with ties. Simultaneous notes must stay simultaneous and
-    the tie must give one long D10 instead of a second attack.
+    The riff is 16th notes in two voices. The upper voice attacks every
+    sixteenth (G9, G8, G0, G9), the lower voice strikes D10 on the bar line and
+    writes it again as tie heads. Every written head is kept — simultaneous
+    notes stay simultaneous and the heads carry ``tied`` instead of being
+    merged into one long note or dropped.
     """
     score = _score(
         notes=[
@@ -391,7 +386,7 @@ def test_bar_two_of_the_report_is_reproduced_note_for_note():
             _beat(2, [1], rhythm=2),
             _beat(3, [2], rhythm=2),
             _beat(4, [3], rhythm=2),
-            # Bar 2: lower voice, D10 struck once and held with ties.
+            # Bar 2: lower voice, D10 struck once and written again as heads.
             _beat(5, [4], rhythm=2),
             _beat(6, [5], rhythm=2),
             _beat(7, [6], rhythm=2),
@@ -406,15 +401,18 @@ def test_bar_two_of_the_report_is_reproduced_note_for_note():
     document = parse_guitar_pro_document(score, "bar2.gp")
     rows = sorted(
         (round(note.start_beat, 3), note.string, note.fret,
-         round(note.duration_beats, 3))
+         round(note.duration_beats, 3), note.tied)
         for note in document.notes
     )
     assert rows == [
-        (4.0, 2, 9, 0.25),    # G9  ┐ dyad on the bar line
-        (4.0, 5, 10, 1.0),    # D10 ┘ held through the tied sixteenths
-        (4.25, 2, 8, 0.25),   # G8
-        (4.5, 2, 0, 0.25),    # G0
-        (4.75, 2, 9, 0.25),   # G9
+        (4.0, 2, 9, 0.25, False),    # G9  attack ┐ dyad on the bar line
+        (4.0, 5, 10, 0.25, False),   # D10 attack ┘
+        (4.25, 2, 8, 0.25, False),   # G8 attack
+        (4.25, 5, 10, 0.25, True),   # D10 tie head
+        (4.5, 2, 0, 0.25, False),    # G0 attack
+        (4.5, 5, 10, 0.25, True),    # D10 tie head
+        (4.75, 2, 9, 0.25, False),   # G9 attack
+        (4.75, 5, 10, 0.25, True),   # D10 tie head
     ]
 
 

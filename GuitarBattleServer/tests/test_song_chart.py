@@ -379,6 +379,68 @@ def test_put_chart_validates_stores_and_regenerates_midi(
     assert sorted(note["velocity"] for note in parsed["notes"])[0] == 1
 
 
+def test_tied_note_round_trips_and_is_not_re_attacked(
+    db_client, db_session, admin_user
+):
+    """``tied`` survives PUT/GET and the regenerated MIDI strikes once.
+
+    Guitar Pro prints a tie as the same fret again with a tie arc; the chart
+    keeps both heads and the flag says which one is a continuation. The MIDI
+    backing still sounds a single attack held to the end of the chain, and the
+    client leaves the tied head out of scoring.
+    """
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "notes": [
+            {"string": 0, "fret": 3, "start_beat": 0.0, "duration_beats": 1.0},
+            # Tie heads: written again at 1.0 and 2.0, held to 3.0.
+            {"string": 0, "fret": 3, "start_beat": 1.0, "duration_beats": 1.0,
+             "tied": True},
+            {"string": 0, "fret": 3, "start_beat": 2.0, "duration_beats": 1.0,
+             "tied": True},
+            {"string": 1, "fret": 5, "start_beat": 3.0, "duration_beats": 1.0},
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    notes = saved.json()["chart"]["notes"]
+    assert [note["tied"] for note in notes] == [False, True, True, False]
+    assert [note["start_beat"] for note in notes] == [0.0, 1.0, 2.0, 3.0]
+    assert [note["fret"] for note in notes[:3]] == [3, 3, 3]
+
+    # A second read returns the stored flag as well (JSON, no migration).
+    reread = db_client.get(_chart_url(song["id"]), headers=_admin_headers(admin_user))
+    assert reread.status_code == 200
+    assert [note["tied"] for note in reread.json()["chart"]["notes"]] == [
+        False,
+        True,
+        True,
+        False,
+    ]
+
+    # The MIDI has one note-on for the tie chain, held over all three heads.
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    parsed = parse_midi(downloaded.content)
+    assert parsed["note_count"] == 2  # the B5 attack and the tied G4 chain
+    held = next(note for note in parsed["notes"] if note["midi_note"] == 67)
+    assert held["start_tick"] == 0
+    # One attack held to the end of the last tie head (3 beats).
+    assert held["end_tick"] == 3 * int(parsed["ticks_per_beat"])
+
+
 def test_put_chart_rejects_an_invalid_string(db_client, db_session, admin_user):
     song = helpers.create_song(db_client, _admin_headers(admin_user))
     response = db_client.put(
@@ -387,7 +449,6 @@ def test_put_chart_rejects_an_invalid_string(db_client, db_session, admin_user):
         headers=_admin_headers(admin_user),
     )
     assert response.status_code == 422, response.text
-
 
 def test_put_chart_unknown_song_is_404(db_client, db_session, admin_user):
     response = db_client.put(
@@ -989,7 +1050,8 @@ def test_gp5_combined_effects_stay_one_note():
     }
 
 
-def test_gp5_tie_extends_the_previous_note():
+def test_gp5_tie_keeps_both_heads_and_sets_the_flag():
+    """A tie head is a written note (same fret, next beat) with ``tied``."""
     data = _build_gp5(
         notes=[
             (3, 1, guitarpro.NoteType.normal, None),
@@ -999,8 +1061,10 @@ def test_gp5_tie_extends_the_previous_note():
     chart = chart_from_document(
         parse_guitar_pro_document(data, "tie.gp5"), source="guitar_pro"
     )
-    assert len(chart["notes"]) == 1
-    assert chart["notes"][0]["duration_beats"] == pytest.approx(2.0)
+    assert len(chart["notes"]) == 2
+    assert [note["tied"] for note in chart["notes"]] == [False, True]
+    assert [note["start_beat"] for note in chart["notes"]] == [0.0, 1.0]
+    assert [note["duration_beats"] for note in chart["notes"]] == [1.0, 1.0]
 
 
 def test_effects_round_trip_through_the_chart_api(db_client, admin_user):

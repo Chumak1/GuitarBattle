@@ -88,7 +88,8 @@ metadata.
       "slide_target_fret": null,
       "bend_semitones": 0.0,
       "bend_reach_beats": 0.0,
-      "dead": false
+      "dead": false,
+      "tied": false
     }
   ]
 }
@@ -102,6 +103,14 @@ Conventions:
 - `slide_direction`: `up` / `down`; `slide_target_fret` may be null for an
   open-ended slide.
 - Bends reuse the existing `bend_semitones` / `bend_reach_beats` semantics.
+- `tied = true` marks a **tie continuation** (Guitar Pro `NoteType.tie` /
+  `<Tie destination="true">`). Guitar Pro prints a tie as the same fret written
+  again joined by a tie arc, so the chart keeps that head with its own
+  `start_beat`, `duration_beats`, `string`, `fret` and `velocity`. It is not a
+  new attack: the client draws the arc from the previous note of the same string
+  and pitch and leaves the tied note out of scoring (`TabNote::isTied()`), and
+  the MIDI backing renders one note-on held to the end of the chain. Additive:
+  an older client plays the head as a normal attack.
 - `revision` increments on every editor save. The client caches by song version
   and chart revision.
 

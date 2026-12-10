@@ -124,6 +124,13 @@ class ChartNote(BaseModel):
     bend_semitones: float = Field(default=0.0, ge=0.0, le=12.0)
     bend_reach_beats: float = Field(default=0.0, ge=0.0, le=8.0)
     dead: bool = False
+    #: Tie continuation (Guitar Pro ``NoteType.tie`` / ``<Tie destination>``).
+    #: The note keeps its written start, duration, string, fret and velocity —
+    #: Guitar Pro prints the same fret again with a tie arc — but it is not a
+    #: new attack: the client draws the arc from the previous note of the same
+    #: string and pitch and leaves the note out of scoring. Additive: an older
+    #: client that does not know the field plays it as a normal attack.
+    tied: bool = False
 
     @field_validator("effects")
     @classmethod

@@ -203,6 +203,9 @@ def chart_from_document(document: GuitarProDocument, *, source: str) -> dict:
                 "bend_reach_beats": max(0.0, float(note.bend_reach_beats or 0.0)),
                 "effects": list(note.effects or []),
                 "dead": bool(note.muted),
+                # A tie head is written like the note it continues (same fret,
+                # same position) and is not a scoring target.
+                "tied": bool(note.tied),
             }
         )
 
@@ -363,6 +366,7 @@ def chart_to_document(chart: dict) -> GuitarProDocument:
             slide_direction=note.get("slide_direction"),
             slide_target_fret=note.get("slide_target_fret"),
             effects=list(note.get("effects") or []),
+            tied=bool(note.get("tied")),
         )
         converted.bend_semitones = float(note.get("bend_semitones") or 0.0)
         converted.bend_reach_beats = float(note.get("bend_reach_beats") or 0.0)

@@ -89,37 +89,58 @@ needs_real_file = pytest.mark.skipif(
 
 @needs_real_file
 def test_real_gp4_bar_two_matches_guitar_pro():
-    """Bar 2: six attacks, the sustained notes as long as Guitar Pro draws them."""
+    """Bar 2: every written head is kept — 6 attacks and 16 tie heads."""
     data = open(REAL_GP4, "rb").read()
     document = parse_guitar_pro_document(data, "mystery.gp4")
 
-    assert len(document.notes) == 1686
+    assert len(document.notes) == 2622
+    assert sum(1 for note in document.notes if note.tied) == 936
     assert document.tuning == DROP_D
     assert document.bpm == pytest.approx(145.0)
 
     bar_two = [
-        row for row in _dump(document) if 4.0 <= row[0] < 8.0
+        (round(note.start_beat, 3), note.string, note.fret,
+         round(note.duration_beats, 3), note.tied)
+        for note in document.notes
+        if 4.0 <= note.start_beat < 8.0
     ]
-    assert bar_two == [
-        (4.0, 3, 10, 4.0),   # D10 struck on the bar line, held to 8.0
-        (4.5, 2, 9, 3.0),    # G9, held over the changing chord
-        (5.0, 1, 8, 1.5),    # B8
-        (5.5, 0, 0, 2.5),    # e0
-        (6.5, 1, 8, 1.5),    # B8 re-attacked
-        (7.5, 2, 9, 0.5),    # G9 re-attacked
+    assert sorted(bar_two) == [
+        (4.0, 3, 10, 0.5, False),
+        (4.5, 2, 9, 0.5, False),
+        (5.0, 1, 8, 0.5, False),
+        (5.5, 0, 0, 0.5, False),
+        (5.5, 1, 8, 0.5, True),
+        (6.0, 0, 0, 0.5, True),
+        (6.0, 1, 8, 0.5, True),
+        (6.0, 2, 9, 0.5, True),
+        (6.0, 3, 10, 0.5, True),
+        (6.5, 1, 8, 0.5, False),
+        (6.5, 3, 10, 0.5, True),
+        (7.0, 1, 8, 0.5, True),
+        (7.0, 2, 9, 0.5, True),
+        (7.0, 3, 10, 0.5, True),
+        (7.5, 0, 0, 0.25, True),
+        (7.5, 1, 8, 0.25, True),
+        (7.5, 2, 9, 0.25, False),
+        (7.5, 3, 10, 0.25, True),
+        (7.75, 0, 0, 0.25, True),
+        (7.75, 1, 8, 0.25, True),
+        (7.75, 2, 9, 0.25, True),
+        (7.75, 3, 10, 0.25, True),
     ]
+    # Six attacks, sixteen tie heads: the two counts Guitar Pro prints.
+    assert sum(1 for row in bar_two if not row[4]) == 6
+    assert sum(1 for row in bar_two if row[4]) == 16
 
 
 @needs_real_file
-def test_real_gp4_keeps_no_orphaned_tie_heads():
-    """Every tie head continues an attack: none of them becomes an extra note."""
+def test_real_gp4_keeps_every_written_note():
+    """Nothing is merged away or duplicated: one chart note per file note."""
     data = open(REAL_GP4, "rb").read()
     document = parse_guitar_pro_document(data, "mystery.gp4")
 
-    assert not any(note.raw_tie for note in document.notes)
     counts = Counter(int(note.start_beat // 4) + 1 for note in document.notes)
-    # Bars 2-6 of the riff, one row per attack.
-    assert [counts[bar] for bar in (2, 3, 4, 5, 6)] == [6, 3, 1, 5, 3]
+    assert [counts[bar] for bar in range(1, 9)] == [0, 22, 3, 6, 9, 10, 12, 10]
 
 
 @needs_real_file
@@ -133,22 +154,25 @@ def test_real_gp4_markers_become_the_techniques_guitar_pro_shows():
     assert techniques["hammer_on"] == 0
     assert techniques["pull_off"] == 0
     assert techniques["slide"] == 34
-    # (7)/9 in bar 4: the slide belongs to the G7 attack at 11.5, which the tie
-    # at 12.0 stretches into the next bar; the destination is the G9 at 12.25.
+    assert techniques["dead"] == 500
+    # (7)/9 in bar 4: the slide belongs to the held G7 head at the bar line
+    # (12.0, a tie continuation of the 11.5 attack); the destination is the G9
+    # at 12.25 on the same string and it is the note the file marks.
     slide = next(
         note
         for note in document.notes
-        if note.technique == "slide" and note.start_beat == pytest.approx(11.5)
+        if note.technique == "slide" and note.start_beat == pytest.approx(12.0)
     )
     assert (slide.string, slide.fret) == (2, 7)
     assert slide.slide_target_fret == 9
+    assert slide.tied is True
 
 
 # ---------------------------------------------------------------------------
 # Synthetic .gp4 files
 # ---------------------------------------------------------------------------
-def test_gp4_tie_head_spans_a_gap():
-    """A tie head two beats later still continues the same attack."""
+def test_gp4_tie_head_is_kept_with_the_flag():
+    """A tie head is a written note with ``tied`` set, not a merge."""
     song = _song()
     voice = song.tracks[0].measures[1].voices[0]
     _beat(voice, guitarpro.Duration.eighth, (4, 10, guitarpro.NoteType.normal))
@@ -156,12 +180,19 @@ def test_gp4_tie_head_spans_a_gap():
     _beat(voice, guitarpro.Duration.eighth, (4, 10, guitarpro.NoteType.tie))
     _beat(voice, guitarpro.Duration.eighth, (4, 10, guitarpro.NoteType.tie))
 
-    document = parse_guitar_pro_document(_gp4(song), "gap.gp4")
+    document = parse_guitar_pro_document(_gp4(song), "tie.gp4")
 
-    assert _dump(document) == [
-        (4.0, 3, 10, 2.0),   # struck at the bar line, held through both ties
-        (4.5, 2, 9, 0.5),    # the other string keeps its own short attack
+    rows = [(round(n.start_beat, 3), n.string, round(n.duration_beats, 3), n.tied)
+            for n in document.notes]
+    assert sorted(rows) == [
+        (4.0, 3, 0.5, False),   # D10 attack
+        (4.5, 2, 0.5, False),   # G9 attack
+        (5.0, 3, 0.5, True),    # D10 tie head
+        (5.5, 3, 0.5, True),    # D10 tie head
     ]
+    # The origin keeps its own written duration: nothing is stretched.
+    origin = next(note for note in document.notes if not note.tied and note.string == 3)
+    assert origin.duration_beats == 0.5
 
 
 def test_gp5_tie_never_extends_a_later_attack():
