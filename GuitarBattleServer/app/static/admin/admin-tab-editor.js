@@ -72,7 +72,7 @@
     { id: "ghost", label: "(g)", name: "Ghost note",
       description: "призрачная, очень тихая или неопределённая нота." },
     { id: "harmonic_natural", label: "<>", name: "Natural harmonic",
-      description: "натуральный флажолет." },
+      description: "натуральный флажолет, ромб вокруг цифры лада." },
     { id: "harmonic_artificial", label: "H<>", name: "Artificial harmonic",
       description: "искусственный флажолет." },
     { id: "harmonic_pinch", label: "P.H.", name: "Pinch harmonic",
