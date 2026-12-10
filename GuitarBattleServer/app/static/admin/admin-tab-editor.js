@@ -132,6 +132,7 @@
       width: 0,
       totalBeats: 0,
       audioMode: "stems",
+      defaultsApplied: false,
     },
     guitarVolume: 0.8,
   };
@@ -278,7 +279,7 @@
               Клик по ноте — выбрать и перейти к ней. Клик по пустому месту в табах — точка старта
               (с какого места играть). «B» — режим добавления нот: клик по строке
               ставит ноту, повторное «B» возвращает в режим воспроизведения.
-              Space — пауза/продолжить, R — с начала, Esc — выйти из добавления.
+              Space — пауза/продолжить, R — в начало, Esc — выйти из добавления.
               Dead note (X) звучит записанным щелчком струны и не участвует в скоринге.
             </div>
 
@@ -299,7 +300,7 @@
                   <i class="bi bi-stop-fill me-1"></i>Стоп
                 </button>
                 <label class="tl-check" title="Подмешать гитарную линию из семплов">
-                  <input type="checkbox" id="tlGuitar" checked> гитара
+                  <input type="checkbox" id="tlGuitar"> гитара
                 </label>
                 <span class="tl-label">Громкость</span>
                 <input type="range" id="tlVolume" min="0" max="100" value="80"
@@ -320,7 +321,7 @@
                 чтобы начать песню позже (например, с 4-го такта): все ноты чарта
                 сдвинутся вместе, а интро стемов останется на месте. Shift — шаг
                 целым тактом. Сохранение сдвигает ноты и перегенерирует MIDI.
-                Space — пауза/продолжить, R — играть с выбранного места, B — режим
+                Space — пауза/продолжить, R — в начало, B — режим
                 добавления нот, клик по табам — новая точка старта. Клик по линейке
                 тактов или по любой аудиодорожке тоже переносит старт в это место.
               </div>
@@ -1658,10 +1659,15 @@
 
     /** Schedules the whole guitar line at an absolute AudioContext time,
         starting at ``fromBeat`` (seek). Notes already sounding at the seek
-        point are skipped: a sample cannot be entered mid-attack. */
-    playChart(chart, startTime, fromBeat) {
+        point are skipped: a sample cannot be entered mid-attack.
+        ``gainScale`` lets the editor layer the sampler under the stems at a
+        lower level so the recorded guitar is not doubled at full volume. */
+    playChart(chart, startTime, fromBeat, gainScale) {
       const ctx = audioContext();
       this.stop();
+      const scale = Number.isFinite(gainScale)
+        ? Math.max(0, Math.min(1, gainScale))
+        : 1;
 
       const secondsForBeat = makeBeatToSeconds(chart);
       const from = Math.max(0, Number(fromBeat) || 0);
@@ -1686,7 +1692,7 @@
         );
 
         if (dead) {
-          this.playDead(t, duration);
+          this.playDead(t, duration, scale);
           lastEnd = Math.max(lastEnd, t + Math.min(0.16, duration));
           continue;
         }
@@ -1737,6 +1743,7 @@
 
         const gain = ctx.createGain();
         let level = 0.42 * (Number(note.velocity) > 0 ? Number(note.velocity) / 127 : 0.8);
+        level *= scale;
         const legato = note.technique === "hammer_on" || note.technique === "pull_off";
         if (legato) level *= 0.55; // softer fretting-hand attack
 
@@ -1768,8 +1775,11 @@
       }, seconds * 1000);
     },
 
-    playDead(time, duration) {
+    playDead(time, duration, gainScale) {
       const ctx = audioContext();
+      const scale = Number.isFinite(gainScale)
+        ? Math.max(0, Math.min(1, gainScale))
+        : 1;
 
       // The recorded string-snap is the real X sound; the noise burst below is
       // only a clearly-announced fallback when the sample is unavailable.
@@ -1781,7 +1791,7 @@
           this.deadBuffer.duration,
           Math.max(0.08, Math.min(0.4, duration))
         );
-        gain.gain.setValueAtTime(0.5, time);
+        gain.gain.setValueAtTime(0.5 * scale, time);
         gain.gain.linearRampToValueAtTime(0.0001, end);
         source.connect(gain).connect(Audio.master);
         source.start(time);
@@ -1806,7 +1816,7 @@
       filter.Q.value = 1.1;
       const gain = ctx.createGain();
       const end = time + Math.min(0.16, Math.max(0.05, duration));
-      gain.gain.setValueAtTime(0.26, time);
+      gain.gain.setValueAtTime(0.26 * scale, time);
       gain.gain.exponentialRampToValueAtTime(0.001, end);
       source.connect(filter).connect(gain).connect(Audio.master);
       source.start(time);
@@ -2160,6 +2170,15 @@
           : null;
       }
       state.timeline.lanes = lanes;
+      // Default the sampler to off when the recorded mix is present; a song
+      // with no playable audio auto-enables it so Play still sounds.
+      if (!state.timeline.defaultsApplied) {
+        state.timeline.defaultsApplied = true;
+        const hasAudio = lanes.some((lane) => Boolean(lane.file));
+        if (state.elements.tlGuitar) {
+          state.elements.tlGuitar.checked = !hasAudio;
+        }
+      }
       drawTimeline();
     } catch (error) {
       setTimelineStatus(error.message, true);
@@ -2343,7 +2362,12 @@
       }
       endSeconds = Math.max(endSeconds, chartSeconds - fromSeconds);
 
-      if (withGuitar) GuitarSampler.playChart(state.chart, startAt, from);
+      // Never play two guitar layers at full volume: when the recorded audio
+      // is present, the sampler is an optional overlay at a lower gain.
+      const hasAudio = sources.length > 0;
+      if (withGuitar) {
+        GuitarSampler.playChart(state.chart, startAt, from, hasAudio ? 0.35 : 1.0);
+      }
 
       state.timeline.transport = {
         startAt,
@@ -2358,7 +2382,9 @@
       state.pausedKind = null;
       el.tlStop.disabled = false;
       el.tlPlay.classList.add("active");
-      setTimelineStatus(withGuitar ? "играет: аудио + гитара" : "играет: аудио");
+      setTimelineStatus(withGuitar && hasAudio
+        ? "семплер гитары поверх стемов; выключи «гитара», чтобы слышать оригинальный микс"
+        : (withGuitar ? "играет: гитара (без аудиодорожек)" : "играет: аудио"));
       startPlayhead(secondsToBeat, from);
     } catch (error) {
       setTimelineStatus(error.message, true);
@@ -2400,22 +2426,24 @@
     playTimeline(from);
   }
 
-  /** R: restart from the chosen start position and play from there. */
+  /** R: return to the very beginning of the track and play from beat 0. */
   function restartPlayback() {
     if (!state.chart) return;
     const wasPlaying = Boolean(state.timeline.transport);
     stopAllAudio();
-    state.playStartBeat = Math.max(0, state.playStartBeat || 0);
-    state.pausedBeat = state.playStartBeat;
+    state.playStartBeat = 0;
+    state.pausedBeat = 0;
     state.pausedKind = null;
     render();
     drawTimeline();
-    movePlayhead(state.playStartBeat);
+    movePlayhead(0);
+    if (state.elements.scroll) state.elements.scroll.scrollLeft = 0;
+    if (state.elements.tlScroll) state.elements.tlScroll.scrollLeft = 0;
 
     if (wasPlaying) {
-      playTimeline(state.playStartBeat);
+      playTimeline(0);
     } else {
-      setTimelineStatus("старт: играем отсюда (Space)");
+      setTimelineStatus("начало песни — Space играет");
     }
   }
 
@@ -2517,7 +2545,7 @@
       const ctx = audioContext();
       const startAt = ctx.currentTime + 0.1;
       const from = Math.max(0, Number(fromBeat) || 0);
-      GuitarSampler.playChart(state.chart, startAt, from);
+      GuitarSampler.playChart(state.chart, startAt, from, 1.0);
 
       // Same transport shape as the timeline playback, so the gold playhead
       // runs over the tab grid and the DAW lanes and Stop works.
@@ -2703,6 +2731,7 @@
       width: 0,
       totalBeats: 0,
       audioMode: "stems",
+      defaultsApplied: false,
     };
     setTimelineStatus("звук не загружен");
     if (state.elements.tlStop) state.elements.tlStop.disabled = true;

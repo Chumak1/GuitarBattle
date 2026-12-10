@@ -1158,3 +1158,45 @@ def test_old_chart_has_empty_audio_volumes(db_client, admin_user):
     assert saved.status_code == 200
     # Missing map = defaults on both sides, never an error.
     assert saved.json()["chart"]["audio_volumes"] == {}
+
+
+def test_audio_offsets_round_trip_and_clamp(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "notes": [],
+        "audio_offsets": {
+            "instrumental": 4.0,
+            "drums": 70.0,   # clamped to 64
+            "bass": -2.0,    # clamped to 0
+        },
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    offsets = saved.json()["chart"]["audio_offsets"]
+    assert offsets == {"instrumental": 4.0, "drums": 64.0, "bass": 0.0}
+
+    reloaded = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()["chart"]["audio_offsets"]
+    assert reloaded == offsets
+
+    bad = db_client.put(
+        _chart_url(song["id"]),
+        json={**payload, "audio_offsets": {"piano": 1.0}},
+        headers=_admin_headers(admin_user),
+    )
+    assert bad.status_code == 422
+
+
+def test_old_chart_has_empty_audio_offsets(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    saved = db_client.put(
+        _chart_url(song["id"]),
+        json={"format": "ffchart", "notes": []},
+        headers=_admin_headers(admin_user),
+    )
+    assert saved.status_code == 200
+    assert saved.json()["chart"]["audio_offsets"] == {}

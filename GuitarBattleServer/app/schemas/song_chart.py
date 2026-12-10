@@ -70,6 +70,8 @@ DEFAULT_AUDIO_VOLUMES = {
     "others": 0.45,
     "instrumental": 1.0,
 }
+#: Maximum delay of a recorded track relative to the chart start, in beats.
+MAX_AUDIO_OFFSET_BEATS = 64.0
 
 
 class ChartTempoChange(BaseModel):
@@ -193,6 +195,9 @@ class ChartDocument(BaseModel):
     #: Per-role initial audio mix (0..1). Missing entries use the defaults;
     #: it never changes the MIDI backing or scoring.
     audio_volumes: dict[str, float] = Field(default_factory=dict)
+    #: Per-role start offset in beats (0..64, positive = the audio starts later
+    #: than the chart). Missing = 0; it never changes the MIDI backing/scoring.
+    audio_offsets: dict[str, float] = Field(default_factory=dict)
     tempo_changes: list[ChartTempoChange] = Field(default_factory=list)
     time_signature_changes: list[ChartTimeSignatureChange] = Field(
         default_factory=list
@@ -253,6 +258,24 @@ class ChartDocument(BaseModel):
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Volume for {name!r} must be a number") from exc
             cleaned[name] = max(0.0, min(1.0, number))
+        return cleaned
+
+    @field_validator("audio_offsets")
+    @classmethod
+    def validate_audio_offsets(cls, value: dict[str, float]) -> dict[str, float]:
+        cleaned: dict[str, float] = {}
+        for role, offset in value.items():
+            name = str(role).strip().lower()
+            if name not in AUDIO_VOLUME_ROLES:
+                raise ValueError(
+                    "Unknown audio role "
+                    f"{name!r}; expected one of {', '.join(AUDIO_VOLUME_ROLES)}"
+                )
+            try:
+                number = float(offset)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Offset for {name!r} must be a number") from exc
+            cleaned[name] = max(0.0, min(MAX_AUDIO_OFFSET_BEATS, number))
         return cleaned
 
     @model_validator(mode="after")
