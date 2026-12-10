@@ -898,7 +898,7 @@ bool MainComponent::loadSongAudio(const SongEntry& song)
 
     if (instrumental)
     {
-        if (song.instrumental.existsAsFile()) loadExternalAudioTrack(0, song.instrumental);
+        if (song.instrumental.existsAsFile()) loadExternalAudioTrack(0, song.instrumental, true);
     }
     else
     {
@@ -946,6 +946,7 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     int chartSignatureNumerator = 0;
     int chartSignatureDenominator = 0;
     double chartBpm = 0.0;
+    juce::String chartOriginalTuning;
 
     if (found->chart.existsAsFile())
     {
@@ -959,14 +960,25 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
 
             if (chart.isValid())
             {
+                // The chart stores the tuning the song was written in, so its
+                // pitches are the original sounding notes. Fit them onto the
+                // player's instrument exactly like the MIDI path does: the
+                // melody keeps its contour, each note gets a playable string
+                // and fret, and only notes with no reachable octave are lost.
                 parsedNotes = chart.notes;
                 chartLoaded = true;
                 chartBpm = chart.bpm;
                 chartSignatureNumerator = chart.numerator;
                 chartSignatureDenominator = chart.denominator;
+                chartOriginalTuning = chart.originalLabel;
+
+                MidiParser::fitChartToTuning(parsedNotes, currentTuning);
+
                 appendAudioDebugLog("CHART OK notes="
                                     + juce::String(static_cast<int>(parsedNotes.size()))
-                                    + " revision=" + juce::String(found->chartRevision));
+                                    + " revision=" + juce::String(found->chartRevision)
+                                    + " original=" + chart.tuningName
+                                    + " label=" + chart.originalLabel);
             }
         }
 
@@ -1080,6 +1092,14 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
         : (chartSignatureDenominator > 0 ? chartSignatureDenominator
                                          : midiSignatureDenominator);
     applySongTimeSignature(signatureNumerator, signatureDenominator);
+
+    // The tablature always shows the player's own tuning with the fitted
+    // string/fret positions. The chart's original tuning is a separate,
+    // read-only hint ("ORIGINAL: DROP D"), because the chart stores what the
+    // song was written in and the game is what transposes it to the player.
+    tablatureComponent.setTuning(currentTuning, currentTuningName);
+    tablatureComponent.setOriginalTuningHint(chartLoaded ? chartOriginalTuning
+                                                         : juce::String());
 
     // The chart runs to the end of the MIDI file: no fixed duration cap.
     // Instrumental stems are loaded to their full length as well.
@@ -1411,12 +1431,12 @@ void MainComponent::setCurrentTuning(const GuitarTuning::Tuning& tuning,
                                      bool persist)
 {
     // Normalise the value once: the slot count stays in range, unused slots
-    // are marked empty and every active note is a valid MIDI number.
+    // are marked empty and every active note is a valid MIDI number. The neck
+    // length is one of the four tuner presets, so a legacy value cannot leave
+    // the combo without a selection.
     GuitarTuning::Tuning nextTuning = tuning;
     nextTuning.count = juce::jlimit(1, GuitarTuning::maxStrings, nextTuning.count);
-    nextTuning.fretCount = juce::jlimit(GuitarTuning::minFretCount,
-                                        GuitarTuning::maxFretCount,
-                                        nextTuning.fretCount);
+    nextTuning.fretCount = GuitarTuning::nearestTunerFretCount(nextTuning.fretCount);
 
     for (int slot = 0; slot < GuitarTuning::maxStrings; ++slot)
     {
@@ -1558,13 +1578,16 @@ void MainComponent::setTargetFromMidiIndex(
     }
 
     // A dead note has no pitched target: the player sees the same X as in the
-    // tablature instead of a fret/note name.
+    // tablature instead of a fret/note name, in the same gray.
     if (gameSession.getMidiNotes()[index].isMuted)
     {
         gameSession.setTargetNote("X");
+        targetNoteLabel.setColour(juce::Label::textColourId, UiColors::muted);
         targetNoteLabel.setText("X", juce::dontSendNotification);
         return;
     }
+
+    targetNoteLabel.setColour(juce::Label::textColourId, UiColors::accent);
 
     const int midi =
         gameSession.getMidiNotes()[index].midiNote;
@@ -1749,10 +1772,14 @@ void MainComponent::advanceTarget()
             if (gameSession.getMidiNotes()[nextIndex].isMuted)
             {
                 gameSession.setTargetNote("X");
+                targetNoteLabel.setColour(juce::Label::textColourId, UiColors::muted);
                 targetNoteLabel.setText("X", juce::dontSendNotification);
                 targetNoteLabel.repaint();
                 return;
             }
+
+            // A pitched target restores the normal accent colour.
+            targetNoteLabel.setColour(juce::Label::textColourId, UiColors::accent);
 
             const int midi =
                 gameSession.getMidiNotes()[nextIndex].midiNote;

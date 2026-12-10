@@ -720,3 +720,48 @@ def test_character_unlocks_backfill_keeps_starters_and_selection(
         assert all(row[1] is None for row in owned)
     finally:
         command.upgrade(config, "head")
+
+
+def test_recommended_tuning_migration_is_additive(db_engine, clean_db):
+    """0044 adds a nullable hint column; songs and results are untouched."""
+    config = _alembic_config()
+    assert "recommended_tuning" in _columns(db_engine, "songs")
+
+    song_id = uuid.uuid4()
+    with db_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO songs (
+                    id, slug, title, genre, bpm, difficulty,
+                    duration_seconds, version, is_published, recommended_tuning
+                )
+                VALUES (
+                    :id, :slug, 'Tuning Migration Song', 'Rock', 120, 3, 90, 1,
+                    false, 'Drop D'
+                )
+                """
+            ),
+            {"id": song_id, "slug": f"tuning-migration-{song_id.hex[:12]}"},
+        )
+
+    try:
+        command.downgrade(config, "0043_duel_dead_notes")
+        assert "recommended_tuning" not in _columns(db_engine, "songs")
+        with db_engine.connect() as connection:
+            assert connection.scalar(
+                text("SELECT count(*) FROM songs WHERE id = :id"),
+                {"id": song_id},
+            ) == 1
+
+        command.upgrade(config, "head")
+        assert "recommended_tuning" in _columns(db_engine, "songs")
+        with db_engine.connect() as connection:
+            # The hint cannot be restored by the downgrade; the song survives
+            # and the column comes back NULL.
+            assert connection.scalar(
+                text("SELECT recommended_tuning FROM songs WHERE id = :id"),
+                {"id": song_id},
+            ) is None
+    finally:
+        command.upgrade(config, "head")

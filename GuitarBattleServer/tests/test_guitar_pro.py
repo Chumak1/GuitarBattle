@@ -24,19 +24,20 @@ from app.services.guitar_pro import (
 from app.services.midi_parser import parse_midi
 
 
-def _build_gp5(*, tempo: int = 120, notes=(), tuning=None) -> bytes:
+def _build_gp5(*, tempo: int = 120, notes=(), tuning=None, capo: int = 0) -> bytes:
     """Build a minimal one-measure GP5 file with the given note specs.
 
     ``notes`` is a list of ``(fret, string, type, bend_points)``; ``bend_points``
     is an optional list of ``(position, value)`` pairs. A fifth element is an
     optional dict with ``hammer`` (bool) and ``slides`` (list of
     ``guitarpro.SlideType``) for the technique tests. ``tuning`` overrides the
-    open strings, highest string first.
+    open strings, highest string first; ``capo`` is the track's fret offset.
     """
     song = guitarpro.Song()
     song.tempo = tempo
     track = song.tracks[0]
     track.name = "Lead"
+    track.offset = capo
     if tuning:
         track.strings = [
             guitarpro.GuitarString(index + 1, value)

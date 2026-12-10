@@ -29,6 +29,29 @@ namespace GuitarTuning
     inline constexpr int maxFretCount = 36;
     inline constexpr int defaultFretCount = 22;
 
+    /** Neck lengths the tuner offers.
+
+        A 13-row popup was too big for a selector that is changed once per
+        instrument. These four cover the common guitars; the chart itself may
+        still use up to ``maxFretCount`` frets and is fitted onto the chosen
+        neck by ``MidiParser::fitChartToTuning``.
+    */
+    inline constexpr std::array<int, 4> tunerFretCounts { 12, 21, 22, 24 };
+
+    /** Map any stored/legacy fret count onto one of the tuner presets.
+
+        ``13..20`` becomes 21 (a normal neck), ``23`` becomes 22 (tie goes to
+        the shorter neck), ``25+`` becomes 24 and ``0``/legacy values become 12.
+    */
+    inline int nearestTunerFretCount (int value) noexcept
+    {
+        if (value <= 12) return 12;
+        if (value <= 20) return 21;
+        if (value == 21) return 21;
+        if (value <= 23) return 22;
+        return 24;
+    }
+
     //: Sentinel for a slot the player marked as unused.
     inline constexpr int emptyNote = -1;
 

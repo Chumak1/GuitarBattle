@@ -11,6 +11,10 @@ namespace
         notes breaks them. So the offset that plays the most notes as written
         wins; only the notes that still do not fit are moved individually, and
         a note that has no playable octave at all is dropped.
+
+        Slide destinations are resolved before the pass (by original string and
+        sounding pitch) and recomputed on the new string afterwards, so a slide
+        that changes string keeps a usable destination fret.
     */
     void fitChartToInstrument(std::vector<TabNote>& notes,
                               const GuitarTuning::Tuning& tuning)
@@ -18,14 +22,37 @@ namespace
         if (notes.empty())
             return;
 
+        // Resolve each slide destination by the original string + original
+        // sounding pitch, before the notes are re-fingered.
+        std::vector<int> slideTargets(notes.size(), -1);
+        for (size_t i = 0; i < notes.size(); ++i)
+        {
+            if (! notes[i].isSlide() || notes[i].slideTargetMidi < 0)
+                continue;
+
+            for (size_t j = i + 1; j < notes.size(); ++j)
+            {
+                if (notes[j].startBeat - notes[i].startBeat > 8.0)
+                    break;
+
+                if (notes[j].stringIndex == notes[i].stringIndex
+                    && notes[j].midiNote == notes[i].slideTargetMidi)
+                {
+                    slideTargets[i] = static_cast<int> (j);
+                    break;
+                }
+            }
+        }
+
         const int bestOffset = TabMapper::bestChartOctaveOffset(notes, tuning);
 
+        std::vector<int> newIndex(notes.size(), -1);
         size_t writeIndex = 0;
 
-        for (const auto& original : notes)
+        for (size_t i = 0; i < notes.size(); ++i)
         {
-            TabNote note = original;
-            note.midiNote = juce::jlimit(0, 127, original.midiNote + bestOffset);
+            TabNote note = notes[i];
+            note.midiNote = juce::jlimit(0, 127, notes[i].midiNote + bestOffset);
 
             int fittedNote = note.midiNote;
             int stringIndex = 0;
@@ -43,10 +70,64 @@ namespace
             note.midiNote = fittedNote;
             note.stringIndex = stringIndex;
             note.fret = fret;
+            newIndex[i] = static_cast<int> (writeIndex);
             notes[writeIndex++] = note;
         }
 
         notes.resize(writeIndex);
+
+        // Recompute slide destinations on the fitted positions. When the
+        // destination moved to another string, keep the gesture but place the
+        // target fret on the source string if that pitch is reachable.
+        for (size_t i = 0; i < notes.size(); ++i)
+        {
+            if (! notes[i].isSlide())
+                continue;
+
+            const int targetIndex = slideTargets[i] >= 0
+                ? newIndex[static_cast<size_t> (slideTargets[i])]
+                : -1;
+            const int sourceString = notes[i].stringIndex;
+
+            if (targetIndex >= 0
+                && notes[static_cast<size_t> (targetIndex)].stringIndex == sourceString)
+            {
+                notes[i].slideTargetFret =
+                    notes[static_cast<size_t> (targetIndex)].fret;
+            }
+            else if (notes[i].slideTargetMidi >= 0
+                     && GuitarTuning::isActive(tuning, sourceString))
+            {
+                const int open = tuning.notes[static_cast<size_t> (sourceString)];
+                const int fret = notes[i].slideTargetMidi
+                    - open
+                    - (notes[i].midiNote - (open + notes[i].fret));
+                notes[i].slideTargetFret =
+                    (fret >= 0 && fret <= GuitarTuning::fretLimit(tuning))
+                        ? fret
+                        : -1;
+            }
+            else
+            {
+                notes[i].slideTargetFret = -1;
+            }
+
+            if (notes[i].slideTargetFret >= 0
+                && notes[i].slideTargetFret != notes[i].fret)
+            {
+                notes[i].bendSemitones =
+                    static_cast<double> (notes[i].slideTargetFret - notes[i].fret);
+                notes[i].bendReachBeats = juce::jmax(0.05, notes[i].durationBeats);
+                notes[i].slideUp = notes[i].slideTargetFret > notes[i].fret;
+            }
+            else
+            {
+                // Open-ended slide: no pitch ramp, the short slash glyph stays.
+                notes[i].slideTargetFret = -1;
+                notes[i].bendSemitones = 0.0;
+                notes[i].bendReachBeats = 0.0;
+            }
+        }
     }
 }
 
@@ -640,4 +721,11 @@ void MidiParser::processTrack(
             }
         }
     }
+}
+void MidiParser::fitChartToTuning(std::vector<TabNote>& notes,
+                                  const GuitarTuning::Tuning& tuning)
+{
+    // The chart path and the MIDI path must place notes identically; both use
+    // the same octave choice, string/fret mapping and slide retargeting.
+    fitChartToInstrument(notes, tuning);
 }

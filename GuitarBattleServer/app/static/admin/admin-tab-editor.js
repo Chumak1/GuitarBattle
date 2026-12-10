@@ -65,6 +65,20 @@
     zoom: 1,
     modal: null,
     elements: {},
+    // Timeline / audio state. Buffers are decoded once per file id and reused
+    // across saves; stopping keeps them so replay is instant.
+    timeline: {
+      lanes: [],
+      buffers: new Map(),
+      keys: new Map(),
+      transport: null,
+      raf: 0,
+      drag: null,
+      width: 0,
+      totalBeats: 0,
+      audioMode: "stems",
+    },
+    guitarVolume: 0.8,
   };
 
   function token() {
@@ -126,6 +140,7 @@
               <div class="text-secondary small" id="tabEditorSubtitle"></div>
             </div>
             <div class="d-flex align-items-center gap-2 ms-auto">
+              <span class="badge-soft" id="tabEditorTuning"></span>
               <span class="badge-soft" id="tabEditorRevision"></span>
               <button type="button" class="btn btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
@@ -184,6 +199,10 @@
               </div>
               <div class="tab-editor-group ms-auto">
                 <span class="small text-secondary" id="tabEditorStats"></span>
+                <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorPlay"
+                        title="Проиграть гитарную линию по чарту">
+                  <i class="bi bi-music-note-list me-1"></i>Гитара
+                </button>
                 <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorPreview"
                         title="Слушать Preview Song (если загружен)">
                   <i class="bi bi-play-fill"></i>
@@ -206,6 +225,41 @@
             <div class="tab-editor-scroll" id="tabEditorScroll">
               <svg id="tabEditorSvg" xmlns="http://www.w3.org/2000/svg" role="img"
                    aria-label="Табулатура песни"></svg>
+            </div>
+
+            <div class="tab-editor-timeline">
+              <div class="tl-header">
+                <span class="tab-editor-label">Таймлайн</span>
+                <button type="button" class="btn btn-outline-light btn-sm" id="tlPlay"
+                        title="Играть аудио и гитару с начала чарта">
+                  <i class="bi bi-play-fill me-1"></i>Играть
+                </button>
+                <button type="button" class="btn btn-outline-light btn-sm" id="tlStop" disabled
+                        title="Остановить">
+                  <i class="bi bi-stop-fill me-1"></i>Стоп
+                </button>
+                <label class="tl-check" title="Подмешать гитарную линию из семплов">
+                  <input type="checkbox" id="tlGuitar" checked> гитара
+                </label>
+                <span class="tl-label">Громкость</span>
+                <input type="range" id="tlVolume" min="0" max="100" value="80"
+                       class="tl-volume" aria-label="Громкость таймлайна">
+                <span class="small text-secondary" id="tlStatus">звук не загружен</span>
+                <span class="badge-soft ms-auto" id="tlStart">Старт: такт 1 • доля 1</span>
+              </div>
+              <div class="tl-body">
+                <div class="tl-labels" id="tlLabels"></div>
+                <div class="tl-scroll" id="tlScroll">
+                  <svg id="tlSvg" xmlns="http://www.w3.org/2000/svg" role="img"
+                       aria-label="Таймлайн стемов и чарта"></svg>
+                </div>
+              </div>
+              <div class="tab-editor-hint small text-secondary">
+                Аудио всегда стоит на нулевом такте. Потяните дорожку «ТАБЫ» вправо,
+                чтобы начать песню позже (например, с 4-го такта): все ноты чарта
+                сдвинутся вместе, а интро стемов останется на месте. Shift — шаг
+                целым тактом. Сохранение сдвигает ноты и перегенерирует MIDI.
+              </div>
             </div>
           </div>
         </div>
@@ -232,12 +286,23 @@
       string: byId("tabEditorString"),
       deleteButton: byId("tabEditorDelete"),
       stats: byId("tabEditorStats"),
+      play: byId("tabEditorPlay"),
       preview: byId("tabEditorPreview"),
+      tuning: byId("tabEditorTuning"),
       zoomIn: byId("tabEditorZoomIn"),
       zoomOut: byId("tabEditorZoomOut"),
       save: byId("tabEditorSave"),
       scroll: byId("tabEditorScroll"),
       svg: byId("tabEditorSvg"),
+      tlPlay: byId("tlPlay"),
+      tlStop: byId("tlStop"),
+      tlGuitar: byId("tlGuitar"),
+      tlVolume: byId("tlVolume"),
+      tlStatus: byId("tlStatus"),
+      tlStart: byId("tlStart"),
+      tlLabels: byId("tlLabels"),
+      tlScroll: byId("tlScroll"),
+      tlSvg: byId("tlSvg"),
     };
 
     state.elements.duration.innerHTML = DURATIONS.map(
@@ -302,6 +367,16 @@
     el.zoomIn.addEventListener("click", () => setZoom(1.2));
     el.zoomOut.addEventListener("click", () => setZoom(1 / 1.2));
     el.preview.addEventListener("click", () => togglePreview());
+    el.play.addEventListener("click", () => toggleGuitarOnly());
+    el.tlPlay.addEventListener("click", () => playTimeline());
+    el.tlStop.addEventListener("click", () => stopAllAudio());
+    el.tlVolume.addEventListener("input", () => {
+      setMasterVolume(Number(el.tlVolume.value) / 100);
+    });
+    el.tlSvg.addEventListener("pointerdown", onTimelinePointerDown);
+    el.tlSvg.addEventListener("pointermove", onTimelinePointerMove);
+    el.tlSvg.addEventListener("pointerup", onTimelinePointerUp);
+    el.tlSvg.addEventListener("pointercancel", onTimelinePointerUp);
 
     el.svg.addEventListener("pointerdown", onPointerDown);
     el.svg.addEventListener("pointermove", onPointerMove);
@@ -310,6 +385,7 @@
 
     el.wrapper.addEventListener("hidden.bs.modal", () => {
       stopPreview();
+      stopAllAudio();
       if (state.dirty) {
         // The chart stays loaded in memory; a reopen re-fetches the saved
         // revision, so an accidental close never silently keeps edits.
@@ -483,13 +559,16 @@
         );
       }
       parts.push(
-        `<circle cx="${x}" cy="${y}" r="${NOTE_RADIUS}" fill="rgba(12,16,22,0.94)"
-                 stroke="rgba(255,255,255,0.42)" stroke-width="1"></circle>`
+        `<circle cx="${x}" cy="${y}" r="${NOTE_RADIUS}"
+                 fill="${isDead ? "#2a2f36" : "rgba(12,16,22,0.94)"}"
+                 stroke="${isDead ? DEAD_NOTE_GRAY : "rgba(255,255,255,0.42)"}"
+                 stroke-width="1"></circle>`
       );
       const glyph = isDead ? "X" : String(note.fret);
       parts.push(
-        `<text x="${x}" y="${y + 4.2}" text-anchor="middle" fill="#ffffff"
-               font-size="${isDead ? 13 : 13}" font-weight="600"
+        `<text x="${x}" y="${y + 4.2}" text-anchor="middle"
+               fill="${isDead ? DEAD_NOTE_GRAY : "#ffffff"}"
+               font-size="13" font-weight="600"
                font-family="inherit">${escapeHtml(glyph)}</text>`
       );
 
@@ -564,6 +643,7 @@
     const chart = state.chart;
     if (!chart) {
       el.stats.textContent = "";
+      el.tuning.textContent = "";
       return;
     }
     const total = chart.notes.length;
@@ -571,6 +651,25 @@
     el.stats.textContent = `${total} нот · ${total - dead} в скоринге · ${dead} dead`
       + (state.readinessText ? ` · ${state.readinessText}` : "");
     el.revision.textContent = `revision ${state.revision} · song v${state.songVersion}${state.dirty ? " · не сохранено" : ""}`;
+
+    // Original tuning of the imported Guitar Pro chart, high E first. It is
+    // informational: the game fits the chart to the player's own tuning.
+    const tuning = Array.isArray(chart.tuning) ? chart.tuning : [];
+    const names = tuning.map((midi) => NOTE_NAMES[((Number(midi) % 12) + 12) % 12]);
+    const key = tuning.join(",");
+    const presets = {
+      "64,59,55,50,45,40": "Standard",
+      "64,59,55,50,45,38": "Drop D",
+      "63,58,54,49,44,39": "Eb Standard",
+      "62,57,53,48,43,38": "D Standard",
+      "62,57,55,50,45,38": "DADGAD",
+      "62,59,55,50,43,38": "Open G",
+      "62,57,54,50,45,38": "Open D",
+      "64,59,56,52,47,40": "Open E",
+    };
+    const name = presets[key] || names.join(" ") || "—";
+    el.tuning.textContent = `Строй: ${name} (${names.join(" ") || "—"})`
+      + (Number(chart.capo) > 0 ? ` · Capo ${Number(chart.capo)}` : "");
   }
 
   /** Readiness of the song (MIDI + audio for its ``audio_mode``).
@@ -875,6 +974,8 @@
       el.svg.innerHTML = "";
       el.revision.textContent = "чарта нет";
       el.stats.textContent = "";
+      el.tuning.textContent = "";
+      await loadSongDetail();
       return;
     }
     if (!response.ok) {
@@ -890,6 +991,7 @@
     state.dirty = false;
     await refreshReadiness();
     render();
+    await loadSongDetail();
   }
 
   async function seedChart() {
@@ -1024,19 +1126,1026 @@
   }
 
   // -------------------------------------------------------------------------
+  // Audio: shared context, guitar sampler (FreePats SFZ bank) and DAW timeline
+  // -------------------------------------------------------------------------
+  const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const CLIENT_ASSETS = "/api/v1/client-assets";
+  //: Gray used for every dead-note X (chart, timeline, game). Must stay legible
+  //: on the dark note circle, so the circle behind it is darkened instead.
+  const DEAD_NOTE_GRAY = "#9aa3ad";
+
+  const Audio = {
+    ctx: null,
+    master: null,
+    noise: null,
+    volume: 0.8,
+  };
+
+  function audioContext() {
+    if (!Audio.ctx) {
+      const Ctor = window.AudioContext || window.webkitAudioContext;
+      if (!Ctor) throw new Error("браузер не поддерживает Web Audio");
+      Audio.ctx = new Ctor();
+      Audio.master = Audio.ctx.createGain();
+      Audio.master.gain.value = Audio.volume;
+      Audio.master.connect(Audio.ctx.destination);
+    }
+    if (Audio.ctx.state === "suspended") {
+      Audio.ctx.resume().catch(() => {});
+    }
+    return Audio.ctx;
+  }
+
+  function setMasterVolume(value) {
+    Audio.volume = Math.max(0, Math.min(1, Number(value) || 0));
+    if (Audio.master) Audio.master.gain.value = Audio.volume;
+  }
+
+  /** Tempo map of the chart: [{beat, bpm}], always starting at beat 0. */
+  function chartTempoMap(chart) {
+    const changes = (chart && Array.isArray(chart.tempo_changes) ? chart.tempo_changes : [])
+      .map((item) => ({ beat: Math.max(0, Number(item.beat) || 0), bpm: Number(item.bpm) }))
+      .filter((item) => Number.isFinite(item.bpm) && item.bpm > 0)
+      .sort((a, b) => a.beat - b.beat);
+
+    const fallback = Number(chart && chart.tempo) > 0 ? Number(chart.tempo) : 120;
+    if (!changes.length) return [{ beat: 0, bpm: fallback }];
+    if (changes[0].beat > 0) changes.unshift({ beat: 0, bpm: fallback });
+    return changes;
+  }
+
+  function makeBeatToSeconds(chart) {
+    const changes = chartTempoMap(chart);
+    return (beat) => {
+      let seconds = 0;
+      for (let i = 0; i < changes.length; i += 1) {
+        const start = changes[i].beat;
+        const next = i + 1 < changes.length ? changes[i + 1].beat : Infinity;
+        if (beat <= start) break;
+        const end = Math.min(beat, next);
+        seconds += ((end - start) * 60) / changes[i].bpm;
+        if (beat <= next) break;
+      }
+      return seconds;
+    };
+  }
+
+  function makeSecondsToBeat(chart) {
+    const changes = chartTempoMap(chart);
+    return (seconds) => {
+      let remaining = Math.max(0, seconds);
+      for (let i = 0; i < changes.length; i += 1) {
+        const start = changes[i].beat;
+        const next = i + 1 < changes.length ? changes[i + 1].beat : Infinity;
+        const span = next === Infinity
+          ? Infinity
+          : ((next - start) * 60) / changes[i].bpm;
+        if (span === Infinity || remaining <= span) {
+          return start + (remaining * changes[i].bpm) / 60;
+        }
+        remaining -= span;
+      }
+      return changes[changes.length - 1].beat;
+    };
+  }
+
+  function joinAssetPath(dir, sample) {
+    const parts = `${dir || ""}${sample || ""}`.split("/");
+    const out = [];
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        out.pop();
+        continue;
+      }
+      out.push(part);
+    }
+    return out.join("/");
+  }
+
+  async function fetchClientAsset(path, asText) {
+    const response = await fetch(
+      `${CLIENT_ASSETS}/file?path=${encodeURIComponent(path)}`,
+      { headers: authHeaders() }
+    );
+    if (!response.ok) {
+      throw new Error(`файл банка ${path}: ${response.status}`);
+    }
+    return asText ? response.text() : response.arrayBuffer();
+  }
+
+  const GuitarSampler = {
+    regions: [],
+    map: new Array(128).fill(null),
+    buffers: new Map(),
+    sfzPath: "",
+    ready: false,
+    loading: null,
+    sources: [],
+    timer: 0,
+    //: Recorded string-snap for dead notes, or null when it is missing and the
+    //: noise fallback is used.
+    deadPath: "",
+    deadBuffer: null,
+    deadTried: false,
+
+    async ensure() {
+      if (this.ready) return this;
+      if (this.loading) {
+        await this.loading;
+        return this;
+      }
+      this.loading = this.load();
+      try {
+        await this.loading;
+      } finally {
+        this.loading = null;
+      }
+      return this;
+    },
+
+    async load() {
+      setTimelineStatus("банк гитары: загрузка…");
+      const response = await fetch(`${CLIENT_ASSETS}/manifest`, {
+        headers: authHeaders(),
+      });
+      if (!response.ok) {
+        throw new Error(`манифест банка: ${response.status}`);
+      }
+      const manifest = await response.json();
+      const files = Array.isArray(manifest.files) ? manifest.files : [];
+      const sfzFiles = files.filter(
+        (item) => typeof item.path === "string" && item.path.toLowerCase().endsWith(".sfz")
+      );
+      // The app prefers the compact "small" bank when both variants exist.
+      const sfz = sfzFiles.find((item) => item.path.toLowerCase().includes("small"))
+        || sfzFiles[0];
+      if (!sfz) throw new Error("в банке нет .sfz");
+
+      // The dead-note (X) sound ships next to the bank.
+      const dead = files.find(
+        (item) => typeof item.path === "string"
+          && item.path.toLowerCase().endsWith("dead-note.mp3")
+      );
+      this.deadPath = dead ? dead.path : "";
+
+      const text = await fetchClientAsset(sfz.path, true);
+      const regions = this.parseSfz(text, sfz.path);
+      if (!regions.length) throw new Error("SFZ не содержит регионов");
+
+      this.regions = regions;
+      this.sfzPath = sfz.path;
+      this.map.fill(null);
+
+      // Same rule as the JUCE app: among the regions whose lokey..hikey covers
+      // the note, take the one with the nearest root key.
+      for (let midi = 0; midi < 128; midi += 1) {
+        let best = null;
+        let bestDistance = 1000;
+        for (const region of this.regions) {
+          if (midi < region.low || midi > region.high) continue;
+          const distance = Math.abs(midi - region.root);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = region;
+          }
+        }
+        this.map[midi] = best;
+      }
+
+      this.ready = this.map.some(Boolean);
+      setTimelineStatus(this.ready
+        ? `банк гитары готов (${this.regions.length} регионов)`
+        : "банк гитары: нет пригодных регионов", !this.ready);
+      return this;
+    },
+
+    parseSfz(text, sfzPath) {
+      const regions = [];
+      const dir = sfzPath.includes("/")
+        ? sfzPath.slice(0, sfzPath.lastIndexOf("/") + 1)
+        : "";
+      let groupLooping = false;
+      let current = null;
+
+      for (const rawLine of String(text).split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("//")) continue;
+
+        if (/^<group>/i.test(line)) {
+          groupLooping = false;
+          current = null;
+          continue;
+        }
+        if (/^<region>/i.test(line)) {
+          current = {
+            samplePath: "",
+            root: 60,
+            low: 0,
+            high: 127,
+            looping: groupLooping,
+          };
+          regions.push(current);
+          continue;
+        }
+        if (line.startsWith("<") && !current) continue;
+
+        for (const token of line.split(/\s+/)) {
+          const eq = token.indexOf("=");
+          if (eq < 0) continue;
+          const key = token.slice(0, eq).trim();
+          const value = token.slice(eq + 1).trim().replace(/^"|"$/g, "");
+
+          if (key === "loop_mode") {
+            groupLooping = value === "loop_continuous";
+            if (current) current.looping = groupLooping;
+            continue;
+          }
+          if (!current) continue;
+
+          if (key === "sample") current.sample = value;
+          else if (key === "pitch_keycenter" || key === "key") current.root = parseInt(value, 10);
+          else if (key === "lokey") current.low = parseInt(value, 10);
+          else if (key === "hikey") current.high = parseInt(value, 10);
+        }
+      }
+
+      return regions
+        .filter((region) => typeof region.sample === "string" && region.sample.length)
+        .map((region) => ({
+          samplePath: joinAssetPath(dir, region.sample),
+          root: Number.isFinite(region.root) ? Math.max(0, Math.min(127, region.root)) : 60,
+          low: Number.isFinite(region.low) ? Math.max(0, Math.min(127, region.low)) : 0,
+          high: Number.isFinite(region.high) ? Math.max(0, Math.min(127, region.high)) : 127,
+          looping: Boolean(region.looping),
+        }));
+    },
+
+    noteMidi(chart, note) {
+      const tuning = Array.isArray(chart.tuning) ? chart.tuning : [];
+      const open = Number(tuning[note.string]);
+      const base = Number.isFinite(open) ? open : 60;
+      return Math.max(0, Math.min(127, base + (Number(note.fret) || 0) + (Number(chart.capo) || 0)));
+    },
+
+    regionFor(midi) {
+      if (midi < 0 || midi > 127) return null;
+      return this.map[midi] || null;
+    },
+
+    async loadRegion(region) {
+      if (this.buffers.has(region.samplePath)) return this.buffers.get(region.samplePath);
+      const data = await fetchClientAsset(region.samplePath, false);
+      const buffer = await audioContext().decodeAudioData(data);
+      this.buffers.set(region.samplePath, buffer);
+      return buffer;
+    },
+
+    /** Decode every sample the chart needs, before the transport starts. */
+    async preload(chart) {
+      await this.ensure();
+      const needed = new Map();
+      let hasDead = false;
+      for (const note of chart.notes) {
+        if (note.dead || note.technique === "dead") {
+          hasDead = true;
+          continue;
+        }
+        const region = this.regionFor(this.noteMidi(chart, note));
+        if (region) needed.set(region.samplePath, region);
+      }
+      for (const region of needed.values()) {
+        await this.loadRegion(region);
+      }
+      if (hasDead) await this.loadDeadSample();
+    },
+
+    async loadDeadSample() {
+      if (this.deadBuffer || this.deadTried) return;
+      this.deadTried = true;
+
+      if (!this.deadPath) {
+        setTimelineStatus("семпл X не найден в банке — короткий щелчок");
+        return;
+      }
+
+      try {
+        const data = await fetchClientAsset(this.deadPath, false);
+        this.deadBuffer = await audioContext().decodeAudioData(data);
+      } catch (error) {
+        setTimelineStatus("семпл X не загрузился — короткий щелчок", true);
+      }
+    },
+
+    /** Schedules the whole guitar line at an absolute AudioContext time. */
+    playChart(chart, startTime) {
+      const ctx = audioContext();
+      this.stop();
+
+      const secondsForBeat = makeBeatToSeconds(chart);
+      const notes = chart.notes
+        .slice()
+        .sort((a, b) => a.start_beat - b.start_beat);
+      let lastEnd = startTime;
+
+      for (const note of notes) {
+        const dead = Boolean(note.dead) || note.technique === "dead";
+        const midi = this.noteMidi(chart, note);
+        const t = startTime + secondsForBeat(Number(note.start_beat) || 0);
+        const duration = Math.max(
+          0.05,
+          secondsForBeat((Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0.25))
+            - secondsForBeat(Number(note.start_beat) || 0)
+        );
+
+        if (dead) {
+          this.playDead(t, duration);
+          lastEnd = Math.max(lastEnd, t + Math.min(0.16, duration));
+          continue;
+        }
+
+        const region = this.regionFor(midi);
+        if (!region) continue;
+        const buffer = this.buffers.get(region.samplePath);
+        if (!buffer) continue;
+
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+
+        const baseRate = Math.pow(2, (midi - region.root) / 12);
+        source.playbackRate.setValueAtTime(baseRate, t);
+
+        // Slide: play the source sample and ramp to the destination fret.
+        if (note.technique === "slide") {
+          const target = Number(note.slide_target_fret);
+          if (Number.isFinite(target) && target !== Number(note.fret)) {
+            const semis = target - Number(note.fret);
+            const reach = Math.max(0.06, Math.min(duration, duration));
+            source.playbackRate.linearRampToValueAtTime(
+              baseRate * Math.pow(2, semis / 12),
+              t + reach
+            );
+          }
+        } else if (Number(note.bend_semitones) >= 0.5) {
+          const semis = Number(note.bend_semitones);
+          const reachBeats = Number(note.bend_reach_beats) || 0;
+          if (reachBeats > 0.01) {
+            const reach = Math.max(
+              0.02,
+              secondsForBeat((Number(note.start_beat) || 0) + reachBeats)
+                - secondsForBeat(Number(note.start_beat) || 0)
+            );
+            source.playbackRate.linearRampToValueAtTime(
+              baseRate * Math.pow(2, semis / 12),
+              t + reach
+            );
+          } else {
+            // Pre-bend: already at the target when the note starts.
+            source.playbackRate.setValueAtTime(
+              baseRate * Math.pow(2, semis / 12),
+              t
+            );
+          }
+        }
+
+        const gain = ctx.createGain();
+        let level = 0.42 * (Number(note.velocity) > 0 ? Number(note.velocity) / 127 : 0.8);
+        const legato = note.technique === "hammer_on" || note.technique === "pull_off";
+        if (legato) level *= 0.55; // softer fretting-hand attack
+
+        const end = t + duration;
+        if (legato) {
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.linearRampToValueAtTime(level, t + 0.012);
+        } else {
+          gain.gain.setValueAtTime(level, t);
+        }
+        if (end - 0.06 > t + 0.02) {
+          gain.gain.setValueAtTime(level, end - 0.06);
+        }
+        gain.gain.linearRampToValueAtTime(0.0001, end);
+
+        source.connect(gain).connect(Audio.master);
+        source.start(t);
+        source.stop(end + 0.02);
+        this.sources.push(source);
+        lastEnd = Math.max(lastEnd, end);
+      }
+
+      // The guitar-only button returns to "play" even if stop() is never hit.
+      const seconds = Math.max(0, lastEnd - ctx.currentTime) + 0.2;
+      this.timer = window.setTimeout(() => {
+        this.sources.length = 0;
+        const button = state.elements.play;
+        if (button) button.classList.remove("active");
+      }, seconds * 1000);
+    },
+
+    playDead(time, duration) {
+      const ctx = audioContext();
+
+      // The recorded string-snap is the real X sound; the noise burst below is
+      // only a clearly-announced fallback when the sample is unavailable.
+      if (this.deadBuffer) {
+        const source = ctx.createBufferSource();
+        source.buffer = this.deadBuffer;
+        const gain = ctx.createGain();
+        const end = time + Math.min(
+          this.deadBuffer.duration,
+          Math.max(0.08, Math.min(0.4, duration))
+        );
+        gain.gain.setValueAtTime(0.5, time);
+        gain.gain.linearRampToValueAtTime(0.0001, end);
+        source.connect(gain).connect(Audio.master);
+        source.start(time);
+        source.stop(end + 0.02);
+        this.sources.push(source);
+        return;
+      }
+
+      if (!Audio.noise) {
+        const length = Math.floor(ctx.sampleRate * 0.2);
+        const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1;
+        Audio.noise = buffer;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = Audio.noise;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 190;
+      filter.Q.value = 1.1;
+      const gain = ctx.createGain();
+      const end = time + Math.min(0.16, Math.max(0.05, duration));
+      gain.gain.setValueAtTime(0.26, time);
+      gain.gain.exponentialRampToValueAtTime(0.001, end);
+      source.connect(filter).connect(gain).connect(Audio.master);
+      source.start(time);
+      source.stop(end + 0.02);
+      this.sources.push(source);
+    },
+
+    stop() {
+      if (this.timer) {
+        window.clearTimeout(this.timer);
+        this.timer = 0;
+      }
+      for (const source of this.sources) {
+        try {
+          source.stop(0);
+        } catch (error) {
+          /* already stopped */
+        }
+      }
+      this.sources.length = 0;
+    },
+  };
+
+  // --- DAW timeline -------------------------------------------------------
+  const TL = {
+    pxPerBeat: 18,
+    rulerH: 22,
+    laneH: 30,
+    gap: 3,
+    tabsH: 34,
+    rightPad: 24,
+  };
+
+  function timelineAudioBeats() {
+    const chart = state.chart;
+    const bpm = chart && Number(chart.tempo) > 0 ? Number(chart.tempo) : 120;
+    let beats = 0;
+    for (const buffer of state.timeline.buffers.values()) {
+      beats = Math.max(beats, (buffer.duration * bpm) / 60);
+    }
+    return beats;
+  }
+
+  function timelineTotalBeats() {
+    const bar = beatsPerMeasure();
+    let beats = Math.max(MIN_BEATS, timelineAudioBeats() + bar);
+    if (state.chart) {
+      for (const note of state.chart.notes) {
+        beats = Math.max(
+          beats,
+          (Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0) + bar
+        );
+      }
+    }
+    return Math.ceil(beats / bar) * bar;
+  }
+
+  function timelineLaneTop(index) {
+    return TL.rulerH + index * (TL.laneH + TL.gap);
+  }
+
+  function timelineTabsTop() {
+    return TL.rulerH + state.timeline.lanes.length * (TL.laneH + TL.gap);
+  }
+
+  function peaksFor(key, buffer, buckets) {
+    const cacheKey = `${key}:${buckets}`;
+    if (state.timeline.peaksCache && state.timeline.peaksCache.has(cacheKey)) {
+      return state.timeline.peaksCache.get(cacheKey);
+    }
+    const data = buffer.getChannelData(0);
+    const peaks = new Float32Array(buckets);
+    const stride = Math.max(1, Math.floor(data.length / (buckets * 64)));
+
+    for (let i = 0; i < buckets; i += 1) {
+      const start = Math.floor((i * data.length) / buckets);
+      const end = Math.floor(((i + 1) * data.length) / buckets);
+      let peak = 0;
+      for (let j = start; j < end; j += stride) {
+        const value = Math.abs(data[j]);
+        if (value > peak) peak = value;
+      }
+      peaks[i] = Math.min(1, peak);
+    }
+
+    if (!state.timeline.peaksCache) state.timeline.peaksCache = new Map();
+    state.timeline.peaksCache.set(cacheKey, peaks);
+    return peaks;
+  }
+
+  function noteBlockColour(note) {
+    if (note.dead || note.technique === "dead") return DEAD_NOTE_GRAY;
+    if (note.technique === "hammer_on" || note.technique === "pull_off") return "#7fd1ae";
+    if (note.technique === "slide") return "#e0a25a";
+    return "#7aa7e6";
+  }
+
+  function drawTimeline() {
+    const el = state.elements;
+    if (!el.tlSvg) return;
+
+    const chart = state.chart;
+    if (!chart) {
+      el.tlSvg.innerHTML = "";
+      el.tlLabels.innerHTML = "";
+      updateStartBadge();
+      return;
+    }
+
+    const lanes = state.timeline.lanes;
+    const total = timelineTotalBeats();
+    state.timeline.totalBeats = total;
+    const bar = beatsPerMeasure();
+    const px = TL.pxPerBeat;
+    const width = Math.max(240, total * px + TL.rightPad);
+    const height = timelineTabsTop() + TL.tabsH + 8;
+    const parts = [];
+
+    // Ruler: bar numbers and beat ticks.
+    for (let beat = 0; beat <= total + 0.001; beat += 1) {
+      const x = beat * px;
+      const isBar = Math.abs(beat % bar) < 0.001;
+      parts.push(
+        `<line x1="${x}" y1="${isBar ? 4 : TL.rulerH - 6}" x2="${x}" y2="${height - 4}"
+               stroke="rgba(255,255,255,${isBar ? 0.16 : 0.05})" stroke-width="1"></line>`
+      );
+      if (isBar) {
+        parts.push(
+          `<text x="${x + 4}" y="14" fill="rgba(255,255,255,0.55)" font-size="10"
+                 font-family="inherit">${Math.round(beat / bar) + 1}</text>`
+        );
+      }
+    }
+
+    // Audio lanes.
+    lanes.forEach((lane, index) => {
+      const top = timelineLaneTop(index);
+      const mid = top + TL.laneH / 2;
+      const half = TL.laneH / 2 - 3;
+      parts.push(
+        `<rect x="0" y="${top}" width="${width}" height="${TL.laneH}" fill="rgba(255,255,255,0.025)"></rect>`
+      );
+
+      if (!lane.file) {
+        parts.push(
+          `<text x="8" y="${mid + 4}" fill="rgba(255,255,255,0.35)" font-size="11"
+                 font-family="inherit">аудио не загружено</text>`
+        );
+        return;
+      }
+
+      const buffer = lane.buffer;
+      if (!buffer) {
+        parts.push(
+          `<text x="8" y="${mid + 4}" fill="rgba(255,255,255,0.35)" font-size="11"
+                 font-family="inherit">нажмите «Играть», чтобы загрузить</text>`
+        );
+        return;
+      }
+
+      const key = lane.file.id || lane.file.download_url;
+      const buckets = Math.max(8, Math.floor(width / 2));
+      const peaks = peaksFor(key, buffer, buckets);
+      const bucketWidth = width / buckets;
+      let path = "";
+      for (let i = 0; i < buckets; i += 1) {
+        const amplitude = peaks[i] * half;
+        if (amplitude < 0.4) continue;
+        const x = (i + 0.5) * bucketWidth;
+        path += `M${x.toFixed(1)},${(mid - amplitude).toFixed(1)}L${x.toFixed(1)},${(mid + amplitude).toFixed(1)}`;
+      }
+      parts.push(
+        `<path d="${path}" stroke="#5f8f7a" stroke-width="${Math.max(1, bucketWidth * 0.8)}"
+               fill="none" stroke-linecap="round"></path>`
+      );
+    });
+
+    // TABS lane: note blocks at their start/duration.
+    const tabsTop = timelineTabsTop();
+    parts.push(
+      `<rect x="0" y="${tabsTop}" width="${width}" height="${TL.tabsH}"
+             fill="rgba(255,193,7,0.06)" stroke="rgba(255,193,7,0.25)" stroke-width="1"></rect>`
+    );
+    for (const note of chart.notes) {
+      const start = Number(note.start_beat) || 0;
+      const duration = Math.max(0.25, Number(note.duration_beats) || 0.25);
+      const x = start * px;
+      const w = Math.max(3, duration * px);
+      const stringRow = Math.max(0, Math.min(5, Number(note.string) || 0));
+      const h = 4;
+      const y = tabsTop + 5 + stringRow * 5;
+      parts.push(
+        `<rect x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${h}" rx="1.5"
+               fill="${noteBlockColour(note)}" opacity="0.9"><title>${escapeHtml(
+                 `строка ${stringRow + 1}, лад ${note.fret}, такт ${Math.floor(start / bar) + 1}`
+               )}</title></rect>`
+      );
+    }
+    parts.push(
+      `<text x="8" y="${tabsTop + TL.tabsH - 5}" fill="rgba(255,255,255,0.45)" font-size="10"
+             font-family="inherit">ТАБЫ — потяните, чтобы сдвинуть</text>`
+    );
+
+    // Playhead (moved by the animation frame without re-rendering).
+    parts.push(
+      `<line id="tlPlayhead" x1="0" y1="2" x2="0" y2="${height - 4}"
+             stroke="#ffc107" stroke-width="1.5" style="display:none"></line>`
+    );
+
+    el.tlSvg.setAttribute("width", String(Math.round(width)));
+    el.tlSvg.setAttribute("height", String(Math.round(height)));
+    el.tlSvg.setAttribute("viewBox", `0 0 ${Math.round(width)} ${Math.round(height)}`);
+    el.tlSvg.innerHTML = parts.join("");
+
+    // Sticky labels column, one row per SVG band.
+    const labelRows = [`<div class="tl-label-row" style="height:${TL.rulerH}px">ТАКТЫ</div>`];
+    for (const lane of lanes) {
+      labelRows.push(
+        `<div class="tl-label-row" style="height:${TL.laneH}px">${escapeHtml(lane.label)}</div>`
+      );
+    }
+    labelRows.push(`<div class="tl-label-row" style="height:${TL.tabsH}px">ТАБЫ</div>`);
+    el.tlLabels.innerHTML = labelRows.join("");
+
+    updateStartBadge();
+  }
+
+  function updateStartBadge() {
+    const el = state.elements;
+    if (!el.tlStart) return;
+    if (!state.chart || !state.chart.notes.length) {
+      el.tlStart.textContent = "Старт: такт 1 • доля 1";
+      return;
+    }
+    const bar = beatsPerMeasure();
+    let first = Infinity;
+    for (const note of state.chart.notes) {
+      first = Math.min(first, Number(note.start_beat) || 0);
+    }
+    if (!Number.isFinite(first)) first = 0;
+    const barIndex = Math.floor(first / bar) + 1;
+    const beatInBar = Math.round((first % bar) * 100) / 100 + 1;
+    el.tlStart.textContent = `Старт: такт ${barIndex} • доля ${beatInBar}`;
+  }
+
+  function setTimelineStatus(text, isError) {
+    const el = state.elements;
+    if (!el.tlStatus) return;
+    el.tlStatus.textContent = text || "";
+    el.tlStatus.classList.toggle("text-danger", Boolean(isError));
+    el.tlStatus.classList.toggle("text-secondary", !isError);
+  }
+
+  async function loadSongDetail() {
+    try {
+      const response = await api(`/admin/songs/${state.songId}`);
+      if (!response.ok) return;
+      const body = await response.json();
+      const assets = body.assets || {};
+      const instrumental = body.audio_mode === "instrumental";
+      const lanes = [];
+
+      if (instrumental) {
+        lanes.push({
+          role: "instrumental",
+          label: "INSTRUMENTAL",
+          file: assets.instrumental || null,
+        });
+      } else {
+        const stems = assets.stems || {};
+        for (const [role, label] of [
+          ["drums", "DRUMS"],
+          ["bass", "BASS"],
+          ["guitar", "GUITAR"],
+          ["others", "OTHERS"],
+        ]) {
+          lanes.push({ role, label, file: stems[role] || null });
+        }
+      }
+
+      state.timeline.audioMode = instrumental ? "instrumental" : "stems";
+      // Keep decoded buffers for files that are still attached.
+      const previous = new Map();
+      for (const lane of state.timeline.lanes) {
+        if (lane.file && lane.buffer) {
+          previous.set(lane.file.id || lane.file.download_url, lane.buffer);
+        }
+      }
+      for (const lane of lanes) {
+        const key = lane.file && (lane.file.id || lane.file.download_url);
+        lane.buffer = key
+          ? (previous.get(key) || state.timeline.buffers.get(key) || null)
+          : null;
+      }
+      state.timeline.lanes = lanes;
+      drawTimeline();
+    } catch (error) {
+      setTimelineStatus(error.message, true);
+    }
+  }
+
+  async function ensureTimelineAudio() {
+    for (const lane of state.timeline.lanes) {
+      if (!lane.file || lane.buffer) continue;
+      const key = lane.file.id || lane.file.download_url;
+      if (state.timeline.buffers.has(key)) {
+        lane.buffer = state.timeline.buffers.get(key);
+        continue;
+      }
+      setTimelineStatus(`загрузка ${lane.label.toLowerCase()}…`);
+      const response = await fetch(lane.file.download_url, { headers: authHeaders() });
+      if (!response.ok) {
+        throw new Error(`${lane.label}: ${response.status}`);
+      }
+      const data = await response.arrayBuffer();
+      try {
+        lane.buffer = await audioContext().decodeAudioData(data);
+      } catch (error) {
+        throw new Error(`${lane.label}: браузер не декодировал аудио`);
+      }
+      state.timeline.buffers.set(key, lane.buffer);
+      state.timeline.peaksCache = new Map();
+    }
+  }
+
+  function movePlayhead(beat) {
+    const line = document.getElementById("tlPlayhead");
+    if (!line) return;
+    const x = Math.max(0, beat * TL.pxPerBeat);
+    line.setAttribute("x1", String(x));
+    line.setAttribute("x2", String(x));
+    line.style.display = "";
+    const view = state.elements.tlScroll;
+    if (view && (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 48)) {
+      view.scrollLeft = Math.max(0, x - view.clientWidth * 0.4);
+    }
+  }
+
+  function hidePlayhead() {
+    const line = document.getElementById("tlPlayhead");
+    if (line) line.style.display = "none";
+  }
+
+  function startPlayhead(secondsToBeat) {
+    cancelAnimationFrame(state.timeline.raf);
+    const tick = () => {
+      const transport = state.timeline.transport;
+      if (!transport || !transport.playing) return;
+      const elapsed = audioContext().currentTime - transport.startAt;
+      movePlayhead(secondsToBeat(Math.max(0, elapsed)));
+      if (elapsed > transport.endSeconds + 0.3) {
+        stopAllAudio();
+        setTimelineStatus("готово");
+        return;
+      }
+      state.timeline.raf = requestAnimationFrame(tick);
+    };
+    state.timeline.raf = requestAnimationFrame(tick);
+  }
+
+  async function playTimeline() {
+    if (!state.chart || state.busy) return;
+    const el = state.elements;
+    el.tlPlay.disabled = true;
+    stopAllAudio();
+    try {
+      setTimelineStatus("готовим аудио…");
+      const ctx = audioContext();
+      await ensureTimelineAudio();
+      const withGuitar = Boolean(el.tlGuitar && el.tlGuitar.checked);
+      if (withGuitar) {
+        await GuitarSampler.ensure();
+        await GuitarSampler.preload(state.chart);
+      }
+
+      const startAt = ctx.currentTime + 0.15;
+      const sources = [];
+      let endSeconds = 0;
+
+      for (const lane of state.timeline.lanes) {
+        if (!lane.buffer) continue;
+        const source = ctx.createBufferSource();
+        source.buffer = lane.buffer;
+        const gain = ctx.createGain();
+        gain.gain.value = state.timeline.audioMode === "instrumental" ? 0.9 : 0.55;
+        source.connect(gain).connect(Audio.master);
+        source.start(startAt);
+        sources.push(source);
+        endSeconds = Math.max(endSeconds, lane.buffer.duration);
+      }
+
+      const secondsForBeat = makeBeatToSeconds(state.chart);
+      let chartSeconds = 0;
+      for (const note of state.chart.notes) {
+        chartSeconds = Math.max(
+          chartSeconds,
+          secondsForBeat(
+            (Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0)
+          )
+        );
+      }
+      endSeconds = Math.max(endSeconds, chartSeconds);
+
+      if (withGuitar) GuitarSampler.playChart(state.chart, startAt);
+
+      state.timeline.transport = {
+        startAt,
+        sources,
+        playing: true,
+        endSeconds,
+      };
+      el.tlStop.disabled = false;
+      el.tlPlay.classList.add("active");
+      setTimelineStatus(withGuitar ? "играет: аудио + гитара" : "играет: аудио");
+      startPlayhead(makeSecondsToBeat(state.chart));
+    } catch (error) {
+      setTimelineStatus(error.message, true);
+    } finally {
+      el.tlPlay.disabled = false;
+    }
+  }
+
+  async function toggleGuitarOnly() {
+    const el = state.elements;
+    if (!state.chart) return;
+    if (GuitarSampler.sources.length) {
+      GuitarSampler.stop();
+      el.play.classList.remove("active");
+      return;
+    }
+    el.play.disabled = true;
+    try {
+      await GuitarSampler.ensure();
+      await GuitarSampler.preload(state.chart);
+      const ctx = audioContext();
+      GuitarSampler.playChart(state.chart, ctx.currentTime + 0.1);
+      el.play.classList.add("active");
+      setTimelineStatus("гитара играет");
+    } catch (error) {
+      setTimelineStatus(error.message, true);
+    } finally {
+      el.play.disabled = false;
+    }
+  }
+
+  function stopAllAudio() {
+    const transport = state.timeline.transport;
+    if (transport) {
+      for (const source of transport.sources) {
+        try {
+          source.stop(0);
+        } catch (error) {
+          /* already stopped */
+        }
+      }
+      transport.sources.length = 0;
+      transport.playing = false;
+    }
+    state.timeline.transport = null;
+    cancelAnimationFrame(state.timeline.raf);
+    state.timeline.raf = 0;
+    GuitarSampler.stop();
+    hidePlayhead();
+    if (state.elements.tlStop) state.elements.tlStop.disabled = true;
+    if (state.elements.tlPlay) state.elements.tlPlay.classList.remove("active");
+    if (state.elements.play) state.elements.play.classList.remove("active");
+  }
+
+  // --- TABS lane drag -----------------------------------------------------
+  function shiftChartTo(deltaBeats, drag) {
+    const chart = state.chart;
+    if (!chart) return;
+    let delta = deltaBeats;
+    let minStart = Infinity;
+    for (const base of drag.base.values()) minStart = Math.min(minStart, base);
+    if (Number.isFinite(minStart)) delta = Math.max(delta, -minStart);
+
+    for (const note of chart.notes) {
+      const base = drag.base.get(note.id);
+      if (base === undefined) continue;
+      note.start_beat = Math.max(0, Math.round((base + delta) * 1000) / 1000);
+    }
+    drag.applied = delta;
+    markDirty();
+    render();
+    drawTimeline();
+  }
+
+  function onTimelinePointerDown(event) {
+    if (!state.chart) return;
+    const rect = state.elements.tlSvg.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const top = timelineTabsTop();
+    if (y < top || y > top + TL.tabsH) return;
+
+    event.preventDefault();
+    const base = new Map();
+    for (const note of state.chart.notes) {
+      base.set(note.id, Number(note.start_beat) || 0);
+    }
+    state.timeline.drag = { startX: x, base, applied: 0 };
+    try {
+      state.elements.tlSvg.setPointerCapture(event.pointerId);
+    } catch (error) {
+      /* pointer capture is best effort */
+    }
+  }
+
+  function onTimelinePointerMove(event) {
+    const drag = state.timeline.drag;
+    if (!drag) return;
+    const rect = state.elements.tlSvg.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const beats = (x - drag.startX) / TL.pxPerBeat;
+    const snap = event.shiftKey ? beatsPerMeasure() : 0.25;
+    const delta = Math.round(beats / snap) * snap;
+    if (Math.abs(delta - drag.applied) < 0.001) return;
+    shiftChartTo(delta, drag);
+  }
+
+  function onTimelinePointerUp(event) {
+    if (!state.timeline.drag) return;
+    state.timeline.drag = null;
+    try {
+      state.elements.tlSvg.releasePointerCapture(event.pointerId);
+    } catch (error) {
+      /* already released */
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Public API
   // -------------------------------------------------------------------------
   async function open(songId, title) {
     ensureModal();
+    stopAllAudio();
     state.songId = songId;
     state.songTitle = title || "";
     state.chart = null;
     state.selectedId = null;
     state.dirty = false;
     state.zoom = 1;
+    state.timeline = {
+      lanes: [],
+      buffers: new Map(),
+      keys: new Map(),
+      peaksCache: new Map(),
+      transport: null,
+      raf: 0,
+      drag: null,
+      width: 0,
+      totalBeats: 0,
+      audioMode: "stems",
+    };
+    setTimelineStatus("звук не загружен");
+    if (state.elements.tlStop) state.elements.tlStop.disabled = true;
+    if (state.elements.tlVolume) {
+      setMasterVolume(Number(state.elements.tlVolume.value) / 100);
+    }
     state.elements.subtitle.textContent = state.songTitle;
     state.elements.wrapper.querySelector(".tab-editor-scroll").scrollLeft = 0;
     state.modal.show();
+
+    // The guitar bank (manifest + SFZ, no samples yet) loads in the background.
+    GuitarSampler.ensure().catch((error) => setTimelineStatus(error.message, true));
 
     try {
       await loadChart();

@@ -48,6 +48,7 @@ from app.services.song_chart import (
     SOURCE_GUITAR_PRO,
     SOURCE_MANUAL,
     SOURCE_MIDI,
+    apply_recommended_tuning,
     chart_from_document,
     chart_from_midi,
     load_chart,
@@ -521,6 +522,9 @@ async def upload_song_midi(
             )
             chart_payload = chart_from_document(document, source=SOURCE_GUITAR_PRO)
             data = render_midi(document)
+            # Player-facing hint: the tuning the GP file is written in. Only
+            # fills an empty field; an administrator's own value wins.
+            apply_recommended_tuning(song, chart_payload)
         except GuitarProUnsupportedFormat as exc:
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -1367,6 +1371,8 @@ async def import_admin_song_chart_from_guitar_pro(
             fallback_bpm=float(song.bpm) if song.bpm else None,
         )
         chart_payload = chart_from_document(document, source=SOURCE_GUITAR_PRO)
+        # Fill the player-facing hint only while it is empty.
+        apply_recommended_tuning(song, chart_payload)
     except GuitarProUnsupportedFormat as exc:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)

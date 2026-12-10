@@ -50,6 +50,57 @@ SOURCE_MIDI = "midi"
 #: The chart source after an editor save.
 SOURCE_MANUAL = "manual"
 
+#: Short player-facing names for the tunings the importer can recognise.
+#: Ordered exactly like the chart (high E first).
+TUNING_LABELS: tuple[tuple[tuple[int, ...], str], ...] = (
+    ((64, 59, 55, 50, 45, 40), "Standard"),
+    ((64, 59, 55, 50, 45, 38), "Drop D"),
+    ((63, 58, 54, 49, 44, 39), "Eb Standard"),
+    ((62, 57, 53, 48, 43, 38), "D Standard"),
+    ((62, 57, 55, 50, 45, 38), "DADGAD"),
+    ((62, 59, 55, 50, 43, 38), "Open G"),
+    ((62, 57, 54, 50, 45, 38), "Open D"),
+    ((64, 59, 56, 52, 47, 40), "Open E"),
+)
+
+
+def tuning_label(tuning) -> str:
+    """Short label of a chart tuning (high E first), max 64 characters.
+
+    Known presets get their name; anything else is the six note names in
+    playing order (high string first), which is what the editor badge shows
+    too. The capo is deliberately not part of the label.
+    """
+    try:
+        values = tuple(int(value) for value in (tuning or ()))
+    except (TypeError, ValueError):
+        return "Standard"
+
+    for preset, label in TUNING_LABELS:
+        if values == preset:
+            return label
+
+    names = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+    note_names = [names[int(value) % 12] for value in values if 0 <= int(value) <= 127]
+    if not note_names:
+        return "Standard"
+    return " ".join(note_names)[:64]
+
+
+def apply_recommended_tuning(song: Song, chart: dict) -> bool:
+    """Fill ``songs.recommended_tuning`` from an imported chart when empty.
+
+    A value the administrator already wrote is never overwritten. Returns
+    ``True`` when the field was filled.
+    """
+    if (song.recommended_tuning or "").strip():
+        return False
+    label = tuning_label(chart.get("tuning"))
+    if not label:
+        return False
+    song.recommended_tuning = label
+    return True
+
 
 class ChartError(ValueError):
     """Admin-facing chart problem that maps to 422."""

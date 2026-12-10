@@ -32,6 +32,8 @@ class AdminSongCreate(BaseModel):
     time_signature_denominator: int = Field(default=4)
     difficulty: int = Field(default=1, ge=1, le=10)
     duration_seconds: int = Field(default=60, ge=1, le=86400)
+    #: Player-facing hint, not the chart's original tuning (see the model).
+    recommended_tuning: str | None = Field(default=None, max_length=64)
     cover_key: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=10000)
     #: Which audio set makes the song playable. ``stems`` (default) keeps the
@@ -59,6 +61,14 @@ class AdminSongCreate(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
+    @field_validator("recommended_tuning")
+    @classmethod
+    def trim_recommended_tuning(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
     @field_validator("time_signature_denominator")
     @classmethod
     def validate_time_signature_denominator(cls, value: int | None) -> int | None:
@@ -76,6 +86,8 @@ class AdminSongUpdate(BaseModel):
     time_signature_denominator: int | None = Field(default=None)
     difficulty: int | None = Field(default=None, ge=1, le=10)
     duration_seconds: int | None = Field(default=None, ge=1, le=86400)
+    #: Omitted keeps the stored hint; explicit ``null`` clears it.
+    recommended_tuning: str | None = Field(default=None, max_length=64)
     cover_key: str | None = Field(default=None, max_length=512)
     description: str | None = Field(default=None, max_length=10000)
     #: Explicit ``null`` clears the slot; omitting the field keeps it as is.
@@ -99,6 +111,14 @@ class AdminSongUpdate(BaseModel):
     @field_validator("artist", "description", "cover_key")
     @classmethod
     def trim_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @field_validator("recommended_tuning")
+    @classmethod
+    def trim_recommended_tuning(cls, value: str | None) -> str | None:
         if value is None:
             return None
         cleaned = value.strip()
@@ -139,6 +159,9 @@ class AdminSongResponse(BaseModel):
     cover_key: str | None
     version: int
     is_published: bool
+    #: Player-facing tuning hint ("Standard", "Drop D", ...). Additive: an older
+    #: server omits it and an older client ignores it.
+    recommended_tuning: str | None = None
     #: ``stems`` or ``instrumental``. Echoed for the editor selector.
     audio_mode: str = "stems"
     #: Derived publication status: ``draft`` (unpublished), ``test``

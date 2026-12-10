@@ -70,6 +70,16 @@ void TablatureComponent::setTuning(const GuitarTuning::Tuning& newTuning,
     repaint();
 }
 
+void TablatureComponent::setOriginalTuningHint(const juce::String& hint)
+{
+    if (originalTuningHint == hint)
+        return;
+
+    originalTuningHint = hint;
+    staticLayerDirty = true;
+    repaint();
+}
+
 void TablatureComponent::resized()
 {
     staticLayerDirty = true;
@@ -313,7 +323,10 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                   float y,
                                   float noteRadius)
 {
-    const auto colour = getFingerColour(note.finger);
+    // Every dead note is gray: the circle, its ring and the X itself use the
+    // same neutral tone, so an X never reads as a coloured, scorable note.
+    const auto colour = note.isMuted ? UiColors::muted
+                                     : getFingerColour(note.finger);
 
     const double distance = note.startBeat - playheadBeat;
 
@@ -334,6 +347,18 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     g.setColour(isPast ? colour.withAlpha(0.25f) : colour);
     g.fillEllipse(x - noteRadius, y - noteRadius,
                   noteRadius * 2.0f, noteRadius * 2.0f);
+
+    // A dead note gets a dark neutral disc instead of the finger-coloured one:
+    // the gray X on top stays readable at every radius.
+    if (note.isMuted)
+    {
+        g.setColour(UiColors::surface2);
+        g.fillEllipse(x - noteRadius, y - noteRadius,
+                      noteRadius * 2.0f, noteRadius * 2.0f);
+        g.setColour(UiColors::muted.withAlpha(0.9f));
+        g.drawEllipse(x - noteRadius, y - noteRadius,
+                      noteRadius * 2.0f, noteRadius * 2.0f, 1.2f);
+    }
 
     // The gold ring marks the note currently approaching or sitting under the
     // playhead, independently of the finger-colour fill.
@@ -371,7 +396,10 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         const int glyphSize = juce::jmax(1, juce::roundToInt(noteRadius * 2.0f));
         glyph = juce::Image(juce::Image::ARGB, glyphSize, glyphSize, true);
         juce::Graphics glyphGraphics(glyph);
-        glyphGraphics.setColour(UiColors::background);
+        // Every dead-note X is gray; ordinary fret digits keep the dark-on-
+        // colour contrast they always had.
+        glyphGraphics.setColour(note.isMuted ? UiColors::muted
+                                             : UiColors::background);
         glyphGraphics.setFont(GameUi::heading(juce::jmax(10.0f, noteRadius * 1.05f)));
         glyphGraphics.drawText(note.isMuted ? juce::String("X")
                                             : juce::String(note.fret),
@@ -557,11 +585,22 @@ void TablatureComponent::paint(juce::Graphics& g)
 
         sg.setColour(UiColors::muted);
         sg.setFont(GameUi::font(10.5f));
-        sg.drawText(tuningName + " TUNING  /  "
-                        + GuitarTuning::label(tuning, false)
-                        + "  /  " + juce::String(timeSignatureNumerator)
-                        + "/" + juce::String(timeSignatureDenominator),
-                    juce::Rectangle<float>(180.0f, 12.0f, 420.0f, 18.0f),
+        juce::String headerText = tuningName + " TUNING  /  "
+            + GuitarTuning::label(tuning, false)
+            + "  /  " + juce::String(timeSignatureNumerator)
+            + "/" + juce::String(timeSignatureDenominator);
+
+        // The chart keeps the tuning the song was written in; the game fits it
+        // to the player's instrument. Both are shown so a Drop D song played in
+        // standard tuning is never a surprise.
+        if (originalTuningHint.isNotEmpty())
+            headerText << "   /   ORIGINAL: " << originalTuningHint;
+
+        sg.drawText(headerText,
+                    juce::Rectangle<float>(180.0f, 12.0f,
+                                           juce::jmax(220.0f,
+                                                      static_cast<float>(getWidth()) - 520.0f),
+                                           18.0f),
                     juce::Justification::centredLeft, false);
 
         const float legendX = static_cast<float>(getWidth()) - 212.0f;

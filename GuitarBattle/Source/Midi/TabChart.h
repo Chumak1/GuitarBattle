@@ -16,12 +16,14 @@
 
     - chart ``string`` is 0 = high E .. 5 = low E, while ``TabNote::stringIndex``
       is 0 = low E .. 5 = high E, so the index is ``5 - string``;
+    - the pitch of a note is computed from the **chart's own tuning** and capo,
+      never from the player's saved tuning: the chart stores the tuning the song
+      was written in, and ``MidiParser::fitChartToTuning`` later maps those
+      sounding pitches onto the player's instrument;
     - a dead note keeps its fret for the tablature position and is marked
       ``isMuted``; it is never a scoring target;
-    - a slide with a stored destination fills ``bendSemitones`` with the
-      interval so the existing pitch-ramp scoring accepts the destination by
-      the end of the window. ``technique`` decides which glyph is drawn, so a
-      slide never renders as a bend arrow.
+    - a slide with a stored destination keeps both the destination fret and the
+      destination pitch, so the fit pass can re-finger it on another string.
 */
 namespace TabChart
 {
@@ -55,9 +57,52 @@ namespace TabChart
         return TabTechnique::none;
     }
 
-    /** Converts one chart note. ``openStrings`` is low E first (client order). */
+    /** Short name of a low-E-first tuning, or "CUSTOM". */
+    inline juce::String tuningName (const GuitarTuning::Tuning& tuning)
+    {
+        struct Preset
+        {
+            std::array<int, 6> notes;
+            const char* name;
+        };
+
+        static const Preset presets[] =
+        {
+            { { 40, 45, 50, 55, 59, 64 }, "STANDARD" },
+            { { 38, 45, 50, 55, 59, 64 }, "DROP D" },
+            { { 39, 44, 49, 54, 58, 63 }, "Eb STANDARD" },
+            { { 38, 43, 48, 53, 57, 62 }, "D STANDARD" },
+            { { 38, 45, 50, 55, 57, 62 }, "DADGAD" },
+            { { 38, 43, 50, 55, 59, 62 }, "OPEN G" },
+            { { 38, 45, 50, 54, 57, 62 }, "OPEN D" },
+            { { 40, 47, 52, 56, 59, 64 }, "OPEN E" },
+        };
+
+        if (tuning.count != 6)
+            return "CUSTOM";
+
+        for (const auto& preset : presets)
+        {
+            bool matches = true;
+
+            for (int slot = 0; slot < 6; ++slot)
+                if (tuning.notes[static_cast<size_t> (slot)]
+                    != preset.notes[static_cast<size_t> (slot)])
+                {
+                    matches = false;
+                    break;
+                }
+
+            if (matches)
+                return preset.name;
+        }
+
+        return "CUSTOM";
+    }
+
+    /** Converts one chart note. ``chartOpen`` is high E first (chart order). */
     inline bool readNote (const juce::var& object,
-                          const std::array<int, GuitarTuning::maxStrings>& openStrings,
+                          const std::vector<int>& chartOpen,
                           int stringCount,
                           int capo,
                           TabNote& note)
@@ -66,21 +111,24 @@ namespace TabChart
             return false;
 
         const int chartString = static_cast<int> (object.getProperty ("string", 0));
-        if (chartString < 0 || chartString >= stringCount)
+        if (chartString < 0 || chartString >= stringCount
+            || chartString >= static_cast<int> (chartOpen.size()))
             return false;
-
-        // Chart order (0 = high E) -> TabNote order (0 = low E).
-        const int slot = juce::jlimit (0, stringCount - 1, stringCount - 1 - chartString);
 
         const int fret = juce::jlimit (0, GuitarTuning::maxFretCount,
                                        static_cast<int> (object.getProperty ("fret", 0)));
-        const int open = openStrings[static_cast<size_t> (slot)];
-        const int openForPitch = open == GuitarTuning::emptyNote ? 60 : open;
+        const int open = chartOpen[static_cast<size_t> (chartString)];
+
+        // Chart order (0 = high E) -> TabNote order (0 = low E).
+        const int slot = stringCount - 1 - chartString;
 
         note = {};
         note.stringIndex = slot;
         note.fret = fret;
-        note.midiNote = juce::jlimit (0, 127, openForPitch + fret + capo);
+        // The original sounding pitch: chart tuning + written fret + capo.
+        // Fitting to the player's instrument happens later and only changes
+        // the position, never the intended pitch unless no octave fits.
+        note.midiNote = juce::jlimit (0, 127, open + fret + capo);
         note.startBeat = juce::jmax (0.0, static_cast<double> (object.getProperty ("start_beat", 0.0)));
         note.durationBeats = juce::jmax (0.01,
                                          static_cast<double> (object.getProperty ("duration_beats", 1.0)));
@@ -109,6 +157,7 @@ namespace TabChart
             if (target >= 0 && target != fret)
             {
                 note.slideTargetFret = target;
+                note.slideTargetMidi = juce::jlimit (0, 127, open + target + capo);
                 note.bendSemitones = static_cast<double> (target - fret);
                 // A slide is never a pre-bend: the attack sounds at the written
                 // note and the destination must arrive later.
@@ -117,6 +166,7 @@ namespace TabChart
             else
             {
                 note.slideTargetFret = -1;
+                note.slideTargetMidi = -1;
                 note.bendSemitones = 0.0;
                 note.bendReachBeats = 0.0;
             }
@@ -142,6 +192,15 @@ namespace TabChart
         int numerator = 0;
         int denominator = 0;
         int capo = 0;
+        //: Original tuning in the client layout (0 = low E), i.e. the tuning
+        //: the song was written in. The tablature/scoring are fitted to the
+        //: player's tuning after parsing.
+        GuitarTuning::Tuning tuning;
+        //: "DROP D", "DADGAD", "CUSTOM", ...
+        juce::String tuningName;
+        //: "DROP D (D A D G B E)" or "STANDARD (E A D G B E) / CAPO 2".
+        juce::String originalLabel;
+        //: Old name kept for callers that only need the six note names.
         juce::String tuningLabel;
 
         bool isValid() const noexcept { return ! notes.empty(); }
@@ -151,8 +210,9 @@ namespace TabChart
         payload is not a chart: the caller then falls back to the MIDI parser,
         which is what an older server without charts produces. */
     inline Document parse (const juce::var& document,
-                           const GuitarTuning::Tuning& tuning)
+                           const GuitarTuning::Tuning& playerTuning)
     {
+        juce::ignoreUnused (playerTuning);
         Document result;
 
         if (! document.isObject()
@@ -160,29 +220,11 @@ namespace TabChart
             return result;
 
         const auto chartTuning = readTuning (document);
-        if (chartTuning.size() != static_cast<size_t> (GuitarTuning::maxStrings))
+        // A chart is always a six-string tablature; wider instruments get the
+        // fitted mapping, not a wider chart.
+        if (chartTuning.size() != 6u)
             return result;
 
-        // Prefer the player's own tuning for the open strings (the chart is
-        // written for standard guitar; an active custom tuning keeps the frets
-        // and moves the pitches), and fall back to the chart's tuning when the
-        // player marked a slot as empty.
-        const int chartStringCount = static_cast<int> (chartTuning.size());
-        std::array<int, GuitarTuning::maxStrings> openStrings {};
-        for (int slot = 0; slot < GuitarTuning::maxStrings; ++slot)
-        {
-            const int chartIndex = chartStringCount - 1 - slot;
-            const int chartOpen = chartIndex >= 0
-                ? chartTuning[static_cast<size_t> (chartIndex)]
-                : GuitarTuning::emptyNote;
-            const int playerOpen = tuning.notes[static_cast<size_t> (slot)];
-
-            openStrings[static_cast<size_t> (slot)] =
-                GuitarTuning::isActive (tuning, slot) ? playerOpen : chartOpen;
-        }
-
-        // The first chart version is a six-string tablature. Extra strings of a
-        // wider instrument keep their own (unused) slots.
         const int stringCount = 6;
         result.capo = juce::jlimit (0, 12, static_cast<int> (document.getProperty ("capo", 0)));
         result.bpm = static_cast<double> (document.getProperty ("tempo", 0.0));
@@ -196,6 +238,29 @@ namespace TabChart
             }
         }
 
+        // The chart tuning becomes the client tuning, low E first. A chart slot
+        // the player marked empty simply maps onto the same slot here; the fit
+        // pass moves those notes to a playable string.
+        result.tuning = GuitarTuning::standardTuning();
+        result.tuning.count = stringCount;
+        for (int slot = 0; slot < stringCount; ++slot)
+        {
+            const int chartIndex = stringCount - 1 - slot;
+            result.tuning.notes[static_cast<size_t> (slot)] =
+                chartTuning[static_cast<size_t> (chartIndex)];
+        }
+        result.tuning.fretCount = GuitarTuning::defaultFretCount;
+        result.tuningName = tuningName (result.tuning);
+
+        juce::StringArray names;
+        for (int slot = 0; slot < stringCount; ++slot)
+            names.add (GuitarTuning::noteName (result.tuning.notes[static_cast<size_t> (slot)],
+                                               false));
+        result.tuningLabel = names.joinIntoString (" ");
+        result.originalLabel = result.tuningName + " (" + result.tuningLabel + ")";
+        if (result.capo > 0)
+            result.originalLabel << " / CAPO " << result.capo;
+
         if (const auto* notes = document.getProperty ("notes", juce::var()).getArray())
         {
             result.notes.reserve (static_cast<size_t> (notes->size()));
@@ -203,7 +268,7 @@ namespace TabChart
             for (const auto& object : *notes)
             {
                 TabNote note;
-                if (readNote (object, openStrings, stringCount, result.capo, note))
+                if (readNote (object, chartTuning, stringCount, result.capo, note))
                     result.notes.push_back (note);
             }
         }
@@ -213,11 +278,6 @@ namespace TabChart
                           {
                               return a.startBeat < b.startBeat;
                           });
-
-        juce::StringArray names;
-        for (const int value : chartTuning)
-            names.add (GuitarTuning::noteName (value, false));
-        result.tuningLabel = names.joinIntoString (" ");
 
         return result;
     }

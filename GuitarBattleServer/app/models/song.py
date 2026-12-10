@@ -45,6 +45,11 @@ class Song(Base):
     )
     difficulty: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    #: Player-facing hint of the tuning the song is written for ("Standard",
+    #: "Drop D", "DADGAD", ...). It is **not** the chart's original tuning and
+    #: never changes playback or scoring; the game fits the chart to the
+    #: player's own tuning. A Guitar Pro import fills it only while it is empty.
+    recommended_tuning: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cover_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     #: Which audio assets make the song playable: ``stems`` (drums, bass, guitar,

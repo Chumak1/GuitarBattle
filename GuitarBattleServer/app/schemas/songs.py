@@ -82,6 +82,10 @@ class SongSummaryResponse(BaseModel):
     version: int
     description: str | None
     created_at: datetime
+    #: Additive player-facing hint of the tuning the song is written for
+    #: ("Standard", "Drop D", "DADGAD", ...). It never changes playback or
+    #: scoring; the game fits the chart to the player's own instrument.
+    recommended_tuning: str | None = None
     #: Additive: drafts are only returned to an admin that explicitly asked
     #: for them (``include_drafts=1``). Older clients ignore the field and keep
     #: seeing the published catalogue only.

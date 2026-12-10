@@ -684,3 +684,213 @@ def test_import_guitar_pro_requires_admin(db_client, db_session, user_account):
         _technique_gp5(),
     )
     assert response.status_code == 403
+
+
+def test_shifted_chart_round_trip_and_midi_offset(
+    db_client, db_session, admin_user
+):
+    """Moving the chart to bar 4 stores beat 12 and renders tick 12*960.
+
+    This is the editor's "start at a later bar" operation: the audio stays at
+    beat 0 and the notes are shifted, so the game plays the audio intro before
+    the first scoring target. No extra offset field exists or is needed.
+    """
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "notes": [
+            # Three empty 4/4 bars, then the first chart note on beat 12.
+            {"string": 0, "fret": 3, "start_beat": 12.0, "duration_beats": 1.0},
+            {"string": 0, "fret": 5, "start_beat": 13.0, "duration_beats": 0.5,
+             "technique": "hammer_on"},
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert [note["start_beat"] for note in body["chart"]["notes"]] == [12.0, 13.0]
+
+    # The public document keeps the shifted beats (the game reads them as is).
+    helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])
+    public = db_client.get(f"{helpers.API}/songs/{song['slug']}/chart")
+    assert public.status_code == 200, public.text
+    assert [note["start_beat"] for note in public.json()["notes"]] == [12.0, 13.0]
+
+    # The regenerated MIDI starts at tick 12*960 and keeps the 1-beat spacing.
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    assert downloaded.status_code == 200
+    parsed = parse_midi(downloaded.content)
+    starts = sorted(note["start_tick"] for note in parsed["notes"])
+    assert starts == [12 * 960, 13 * 960]
+
+
+# ---------------------------------------------------------------------------
+# Tuning of the imported Guitar Pro file
+# ---------------------------------------------------------------------------
+def _tuning_gpif(pitches: str, capo: int = 0) -> bytes:
+    """GPIF fixture with the given low-first tuning and capo."""
+    xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <MasterTrack>
+    <Automations>
+      <Automation><Type>Tempo</Type><Bar>0</Bar><Position>0</Position><Value>120 2</Value></Automation>
+    </Automations>
+  </MasterTrack>
+  <Tracks>
+    <Track id="0">
+      <Name>Lead</Name>
+      <InstrumentSet><Type>electricGuitar</Type></InstrumentSet>
+      <Staves>
+        <Staff>
+          <Properties>
+            <Property name="Tuning"><Pitches>{pitches}</Pitches></Property>
+            <Property name="CapoFret"><Fret>{capo}</Fret></Property>
+          </Properties>
+        </Staff>
+      </Staves>
+    </Track>
+  </Tracks>
+  <MasterBars><MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar></MasterBars>
+  <Bars><Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar></Bars>
+  <Voices><Voice id="0"><Beats>0</Beats></Voice></Voices>
+  <Beats><Beat id="0"><Rhythm ref="0" /><Notes>0</Notes></Beat></Beats>
+  <Notes>
+    <Note id="0">
+      <Properties>
+        <Property name="Midi"><Number>40</Number></Property>
+        <Property name="String"><String>5</String></Property>
+        <Property name="Fret"><Fret>0</Fret></Property>
+      </Properties>
+    </Note>
+  </Notes>
+  <Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm></Rhythms>
+</GPIF>
+"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Content/score.gpif", xml)
+    return buffer.getvalue()
+
+
+def test_gp5_import_keeps_drop_d_and_dadgad_tunings():
+    document = parse_guitar_pro_document(
+        _build_gp5(
+            notes=[(0, 6, guitarpro.NoteType.normal, None)],
+            tuning=[64, 59, 55, 50, 45, 38],
+        ),
+        "drop-d.gp5",
+    )
+    chart = chart_from_document(document, source="guitar_pro")
+    # High E first, exactly as written in Guitar Pro.
+    assert chart["tuning"] == [64, 59, 55, 50, 45, 38]
+    assert chart["capo"] == 0
+    # The written low-E string is the Drop D string: open D, not open E.
+    assert chart["notes"][0]["string"] == 5
+    assert chart["notes"][0]["fret"] == 0
+
+    dadgad = chart_from_document(
+        parse_guitar_pro_document(
+            _build_gp5(
+                notes=[(0, 1, guitarpro.NoteType.normal, None)],
+                tuning=[62, 57, 55, 50, 45, 38],
+            ),
+            "dadgad.gp5",
+        ),
+        source="guitar_pro",
+    )
+    assert dadgad["tuning"] == [62, 57, 55, 50, 45, 38]
+
+
+def test_gp5_import_keeps_capo():
+    chart = chart_from_document(
+        parse_guitar_pro_document(
+            _build_gp5(
+                notes=[(2, 3, guitarpro.NoteType.normal, None)],
+                tuning=[64, 59, 55, 50, 45, 40],
+                capo=2,
+            ),
+            "capo.gp5",
+        ),
+        source="guitar_pro",
+    )
+    assert chart["capo"] == 2
+    assert chart["tuning"] == [64, 59, 55, 50, 45, 40]
+
+
+def test_gpif_import_keeps_tuning_and_capo():
+    chart = chart_from_document(
+        parse_guitar_pro_document(_tuning_gpif("38 45 50 55 57 62"), "dadgad.gp"),
+        source="guitar_pro",
+    )
+    assert chart["tuning"] == [62, 57, 55, 50, 45, 38]
+
+    capo = chart_from_document(
+        parse_guitar_pro_document(
+            _tuning_gpif("38 45 50 55 59 64", capo=3), "capo.gp"
+        ),
+        source="guitar_pro",
+    )
+    assert capo["tuning"] == [64, 59, 55, 50, 45, 38]
+    assert capo["capo"] == 3
+
+
+def test_seven_string_tuning_falls_back_to_standard():
+    chart = chart_from_document(
+        parse_guitar_pro_document(
+            _build_gp5(
+                notes=[(0, 1, guitarpro.NoteType.normal, None)],
+                tuning=[64, 59, 55, 50, 45, 38, 33],
+            ),
+            "seven.gp5",
+        ),
+        source="guitar_pro",
+    )
+    assert chart["tuning"] == [64, 59, 55, 50, 45, 40]
+
+
+def test_saving_a_chart_preserves_its_tuning(db_client, db_session, admin_user):
+    """An editor save must not silently standardise a Drop D chart."""
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "tuning": [64, 59, 55, 50, 45, 38],
+        "notes": [
+            {"string": 5, "fret": 0, "start_beat": 0, "duration_beats": 1},
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["chart"]["tuning"] == [64, 59, 55, 50, 45, 38]
+
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    parsed = parse_midi(downloaded.content)
+    # Open low string in Drop D is D2 (38), not E2 (40).
+    assert parsed["notes"][0]["midi_note"] == 38

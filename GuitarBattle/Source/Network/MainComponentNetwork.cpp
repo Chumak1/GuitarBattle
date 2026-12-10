@@ -1373,6 +1373,10 @@ void MainComponent::rebuildCatalogRows(const juce::var& serverItems)
             row.audioMode = item.getProperty("audio_mode", juce::var()).toString();
             if (row.audioMode.isEmpty())
                 row.audioMode = "stems";
+            // Additive tuning hint ("Drop D", "DADGAD", ...). An older server
+            // omits it and the row simply shows nothing.
+            row.recommendedTuning = item.getProperty(
+                "recommended_tuning", juce::var()).toString();
             // Additive readiness: a song whose MIDI was deleted stays in the
             // catalogue (published, results intact) but must not start.
             const auto readinessValue = item.getProperty("readiness", juce::var());

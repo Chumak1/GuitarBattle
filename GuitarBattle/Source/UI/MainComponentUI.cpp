@@ -481,6 +481,10 @@ void MainComponent::SongListModel::paintListBoxItem(int rowNumber,
     meta.add(juce::String(juce::roundToInt(song.bpm)) + " BPM");
     meta.add(MainComponent::formatTimeSignature(song.timeSignatureNumerator,
                                                 song.timeSignatureDenominator));
+    // Player-facing tuning hint from the administrator / GP import. It is only
+    // a label: the chart is still fitted to the player's own tuning.
+    if (song.recommendedTuning.isNotEmpty())
+        meta.add("TUNING: " + song.recommendedTuning);
     meta.add(song.downloaded ? "ONLINE / CACHED" : "ONLINE");
 
     const auto titleFont = GameUi::font(14.0f, true);
@@ -7164,11 +7168,12 @@ void MainComponent::initialiseTuningSelector()
     addAndMakeVisible(stringCountCombo);
 
     // Frets on the neck. A note that would need a higher fret is moved by
-    // whole octaves so the melody stays playable on a short neck.
+    // whole octaves so the melody stays playable on a short neck. Only four
+    // common neck lengths are offered: the popup stays compact, and a stored
+    // legacy value is mapped to the nearest preset by setCurrentTuning().
     fretCountCombo.clear(juce::dontSendNotification);
 
-    for (int frets = GuitarTuning::minFretCount;
-         frets <= GuitarTuning::maxFretCount; ++frets)
+    for (const int frets : GuitarTuning::tunerFretCounts)
     {
         fretCountCombo.addItem(juce::String(frets) + " FRETS", frets);
     }
@@ -7362,12 +7367,17 @@ void MainComponent::applyFretCountFromUi()
 
     const int requested = fretCountCombo.getSelectedId();
 
-    if (requested < GuitarTuning::minFretCount
-        || requested > GuitarTuning::maxFretCount)
+    // Only the four presets are selectable. Anything else (a stale saved value
+    // from an older build) is mapped to the nearest preset instead of leaving
+    // the combo without a selection.
+    const int preset = GuitarTuning::nearestTunerFretCount(requested);
+    if (std::find(GuitarTuning::tunerFretCounts.begin(),
+                  GuitarTuning::tunerFretCounts.end(),
+                  preset) == GuitarTuning::tunerFretCounts.end())
         return;
 
     GuitarTuning::Tuning next = currentTuning;
-    next.fretCount = requested;
+    next.fretCount = preset;
 
     // Only the neck length changes: the open strings, the preset name and the
     // instrument stay exactly as they are.
@@ -8205,9 +8215,10 @@ void MainComponent::initialiseUi()
     // that mode; it replaces the four stem channels in the mixer layout.
     setupBackingChannel(instrumentalMixerButton, instrumentalMixerVolumeSlider,
                         instrumentalMixerVolumeLabel, instrumentalMixerEnabled,
-                        instrumentalMixerVolume, "INSTRUMENTAL", 0.70f, 1.0,
+                        instrumentalMixerVolume, "INSTRUMENTAL", 1.0f, 2.0,
                         "InstrumentalMixerEnabled");
-    instrumentalMixerVolumeSlider.setTooltip("Instrumental backing track volume");
+    instrumentalMixerVolumeSlider.setTooltip(
+        "Instrumental backing track volume (the track is peak-normalised on load)");
 
     distortionButton.onClick = [this]
     {

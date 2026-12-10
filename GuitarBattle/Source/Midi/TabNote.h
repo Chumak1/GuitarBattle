@@ -39,8 +39,12 @@ struct TabNote
     TabTechnique technique = TabTechnique::none;
 
     // Slide details: the destination fret when the chart stores one (-1 when
-    // the slide is open-ended) and the visual direction.
+    // the slide is open-ended) and the visual direction. ``slideTargetMidi``
+    // is the destination's sounding pitch in the chart's original tuning; it
+    // survives the fit-to-player pass, which recomputes the fret on the new
+    // string.
     int slideTargetFret = -1;
+    int slideTargetMidi = -1;
     bool slideUp = true;
 
     // Suggested fretting-hand finger: 0=open string, 1=index, 2=middle, 3=ring, 4=pinky.

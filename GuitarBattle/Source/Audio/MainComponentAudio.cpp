@@ -459,6 +459,8 @@ void MainComponent::loadGuitarSampleBank(const juce::File& assetsRoot)
     guitarSamplesLoaded.store(false, std::memory_order_relaxed);
     guitarSampleRegions.clear();
     guitarRegionForMidi.fill(-1);
+    deadNoteSampleLoaded.store(false, std::memory_order_relaxed);
+    deadNoteSample.setSize(0, 0);
 
     // The bank lives in the server-hosted sound pack.  No local Sounds folder
     // or absolute development path is consulted.
@@ -468,6 +470,48 @@ void MainComponent::loadGuitarSampleBank(const juce::File& assetsRoot)
     {
         DBG("GUITAR SAMPLES: server sound pack is not available; using the built-in fallback tone.");
         return;
+    }
+
+    // Dead-note (X) sound: a recorded string snap, mixed by the audio callback
+    // instead of a pitched note. Loaded into a preallocated buffer here, so the
+    // realtime path never decodes or allocates.
+    {
+        const auto deadFile = bankDirectory.getChildFile("dead-note.mp3");
+
+        if (deadFile.existsAsFile())
+        {
+            std::unique_ptr<juce::AudioFormatReader> reader(
+                audioFormatManager.createReaderFor(deadFile));
+
+            if (reader != nullptr && reader->lengthInSamples > 0
+                && reader->sampleRate > 0.0)
+            {
+                const int deadChannels = juce::jlimit(1, 2, static_cast<int>(reader->numChannels));
+                const int deadSamples = static_cast<int>(juce::jmin<int64_t>(
+                    reader->lengthInSamples,
+                    static_cast<int64_t>(reader->sampleRate * 3.0)));
+
+                deadNoteSample.setSize(deadChannels, deadSamples);
+                deadNoteSample.clear();
+
+                if (deadSamples > 0
+                    && reader->read(&deadNoteSample, 0, deadSamples, 0, true, true))
+                {
+                    deadNoteSampleLoaded.store(true, std::memory_order_release);
+                    DBG("GUITAR SAMPLES: dead-note sample loaded ("
+                        + juce::String(deadSamples) + " samples, "
+                        + juce::String(reader->sampleRate) + " Hz)");
+                }
+                else
+                {
+                    deadNoteSample.setSize(0, 0);
+                }
+            }
+        }
+        else
+        {
+            DBG("GUITAR SAMPLES: dead-note.mp3 is missing from the sound pack");
+        }
     }
 
     juce::Array<juce::File> sfzFiles;
@@ -1050,7 +1094,8 @@ static juce::AudioBuffer<float> makePitchPreservingTimeStretch(
     return output;
 }
 
-bool MainComponent::loadExternalAudioTrack(size_t index, const juce::File& file)
+bool MainComponent::loadExternalAudioTrack(size_t index, const juce::File& file,
+                                          bool normaliseInstrumentalPeak)
 {
     if (index >= externalAudioTracks.size())
         return false;
@@ -1184,6 +1229,55 @@ bool MainComponent::loadExternalAudioTrack(size_t index, const juce::File& file)
         appendAudioDebugLog("STEM[" + juce::String(index) + "] PARTIAL samples="
                             + juce::String(writtenSamples) + "/"
                             + juce::String(samplesToRead));
+    }
+
+    // Instrumental loudness: the single full-mix MP3 is usually mastered far
+    // below the four separate stems, so at the same fader it sounded quiet.
+    // Only this track is normalised (the stems keep their original levels):
+    // a quiet file is boosted to ~0.95 peak, a loud one is never attenuated,
+    // and the fader's extra headroom (up to 2.0) is what the player uses to go
+    // louder. No compression or limiting is added to the audio callback.
+    if (normaliseInstrumentalPeak)
+    {
+        float peak = 0.0f;
+
+        for (int channel = 0; channel < channels; ++channel)
+            peak = juce::jmax(peak,
+                              track.audio.getMagnitude(channel, 0, writtenSamples));
+
+        double sumSquares = 0.0;
+
+        for (int channel = 0; channel < channels; ++channel)
+        {
+            const auto* data = track.audio.getReadPointer(channel);
+
+            for (int sample = 0; sample < writtenSamples; ++sample)
+                sumSquares += static_cast<double>(data[sample]) * data[sample];
+        }
+
+        const double rms = writtenSamples > 0 && channels > 0
+            ? std::sqrt(sumSquares / (static_cast<double>(writtenSamples) * channels))
+            : 0.0;
+
+        constexpr float targetPeak = 0.95f;
+        // +18 dB is the sanity cap: a file that is almost silent must not be
+        // amplified into noise, and a broken/NaN measurement is ignored.
+        constexpr float maxBoost = 8.0f;
+
+        float appliedGain = 1.0f;
+
+        if (std::isfinite(peak) && peak > 1.0e-6f && peak < targetPeak)
+        {
+            appliedGain = juce::jmin(targetPeak / peak, maxBoost);
+            track.audio.applyGain(appliedGain);
+        }
+
+        appendAudioDebugLog(
+            "INSTRUMENTAL peak=" + juce::String(peak, 4)
+            + " rms=" + juce::String(rms, 4)
+            + " gain=" + juce::String(appliedGain, 3)
+            + " afterPeak=" + juce::String(
+                  std::isfinite(peak) ? juce::jmin(1.0f, peak * appliedGain) : 0.0f, 4));
     }
 
     track.sourceSampleRate = reader->sampleRate;
@@ -2082,6 +2176,49 @@ void MainComponent::getNextAudioBlock(
 
                 if (noteEndSample <= blockStart || noteStartSample >= blockEnd)
                     continue;
+
+                // A dead note (Guitar Pro X) is never a pitched note: play the
+                // recorded string-snap sample instead. It follows the MIDI GTR
+                // channel (enabled + volume), stays out of scoring, and the
+                // sample was preallocated on the message thread.
+                if (note.isMuted)
+                {
+                    if (! deadNoteSampleLoaded.load(std::memory_order_acquire)
+                        || deadNoteSample.getNumSamples() <= 0)
+                        continue;
+
+                    const int deadChannels = deadNoteSample.getNumChannels();
+                    const double relStart = noteStartSample - blockStart;
+                    const int deadFirst = juce::jmax(
+                        0, static_cast<int>(std::ceil(relStart)));
+                    const double maxLength = static_cast<double>(
+                        deadNoteSample.getNumSamples());
+                    const int deadLast = juce::jmin(
+                        blockSamples,
+                        static_cast<int>(std::ceil(relStart + maxLength)));
+
+                    for (int i = deadFirst; i < deadLast; ++i)
+                    {
+                        const double position =
+                            (blockStart + static_cast<double>(i)) - noteStartSample;
+
+                        if (position < 0.0 || position >= maxLength)
+                            continue;
+
+                        const int sampleIndex = static_cast<int>(position);
+
+                        for (int channel = 0; channel < channels; ++channel)
+                        {
+                            const int sourceChannel = juce::jmin(channel, deadChannels - 1);
+                            bufferToFill.buffer->addSample(
+                                channel, bufferToFill.startSample + i,
+                                deadNoteSample.getSample(sourceChannel, sampleIndex)
+                                    * backingVolume);
+                        }
+                    }
+
+                    continue;
+                }
 
                 const int first = juce::jmax(
                     0, static_cast<int>(std::ceil(noteStartSample - blockStart)));

@@ -151,3 +151,167 @@ def test_asset_path_cannot_escape_assets_dir(assets_dir: Path):
         _asset_path("../outside.txt")
 
     assert excinfo.value.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# Per-file endpoint (browser guitar sampler)
+# ---------------------------------------------------------------------------
+import io
+import zipfile
+
+
+def _zip_bytes(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+SFZ_TEXT = b"""<group>
+loop_mode=loop_continuous
+<region>
+lokey=62 hikey=65
+pitch_keycenter=64
+sample=samples/C2.flac
+"""
+FLAC_BYTES = b"fLaC\x00\x00\x00\x22fake-flac"
+WAV_BYTES = b"RIFF....WAVEfmt "
+
+
+def _write_sampler_assets(directory: Path) -> dict:
+    """Manifest + bundle holding the editor sampler fixtures."""
+    members = {
+        "guitar/bank small.sfz": SFZ_TEXT,
+        "guitar/samples/C2.flac": FLAC_BYTES,
+        "metronome/click.wav": WAV_BYTES,
+        "guitar/LICENSE.txt": b"license",
+    }
+    bundle = _zip_bytes(members)
+    manifest = _manifest_payload(bundle)
+    manifest["files"] = [
+        {
+            "path": name,
+            "size_bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        for name, data in members.items()
+    ]
+    (directory / "bundle.zip").write_bytes(bundle)
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
+
+
+def test_asset_file_streams_a_bundle_member(client, assets_dir: Path):
+    _write_sampler_assets(assets_dir)
+
+    response = client.get(
+        f"{PREFIX}/file", params={"path": "guitar/bank small.sfz"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["cache-control"] == "public, max-age=3600"
+    assert int(response.headers["content-length"]) == len(SFZ_TEXT)
+    assert response.content == SFZ_TEXT
+
+
+def test_asset_file_uses_the_right_audio_types(client, assets_dir: Path):
+    _write_sampler_assets(assets_dir)
+
+    flac = client.get(f"{PREFIX}/file", params={"path": "guitar/samples/C2.flac"})
+    wav = client.get(f"{PREFIX}/file", params={"path": "metronome/click.wav"})
+
+    assert flac.status_code == 200
+    assert flac.headers["content-type"] == "audio/flac"
+    assert flac.content == FLAC_BYTES
+    assert wav.headers["content-type"] == "audio/wav"
+
+
+def test_asset_file_prefers_an_extracted_file(client, assets_dir: Path):
+    _write_sampler_assets(assets_dir)
+    extracted = assets_dir / "guitar" / "bank small.sfz"
+    extracted.parent.mkdir(parents=True)
+    extracted.write_bytes(b"<region> extracted")
+
+    response = client.get(
+        f"{PREFIX}/file", params={"path": "guitar/bank small.sfz"}
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"<region> extracted"
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../outside.txt",
+        "/etc/passwd",
+        "guitar/../../outside.txt",
+        "guitar//samples/C2.flac",
+        "./guitar/samples/C2.flac",
+        "guitar\\..\\..\\outside.txt",
+        "",
+    ],
+)
+def test_asset_file_rejects_traversal(client, assets_dir: Path, bad_path):
+    _write_sampler_assets(assets_dir)
+
+    response = client.get(f"{PREFIX}/file", params={"path": bad_path})
+
+    assert response.status_code in (400, 422), response.text
+
+
+def test_asset_file_rejects_unlisted_and_missing_members(client, assets_dir: Path):
+    _write_sampler_assets(assets_dir)
+    # Present in the archive but not in the manifest.
+    (assets_dir / "secret.txt").write_text("hidden", encoding="utf-8")
+
+    unlisted = client.get(f"{PREFIX}/file", params={"path": "secret.txt"})
+    missing = client.get(
+        f"{PREFIX}/file", params={"path": "guitar/samples/missing.flac"}
+    )
+    directory = client.get(f"{PREFIX}/file", params={"path": "guitar"})
+
+    assert unlisted.status_code == 404
+    assert missing.status_code == 404
+    assert directory.status_code == 404
+
+
+def test_asset_file_requires_a_manifest(client, assets_dir: Path):
+    response = client.get(
+        f"{PREFIX}/file", params={"path": "guitar/samples/C2.flac"}
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Client asset manifest is not available"
+
+
+def test_asset_file_requires_the_bundle(client, assets_dir: Path):
+    manifest = _manifest_payload(BUNDLE_BYTES)
+    manifest["files"] = [
+        {"path": "guitar/samples/C2.flac", "size_bytes": 4, "sha256": "0" * 64}
+    ]
+    (assets_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    response = client.get(
+        f"{PREFIX}/file", params={"path": "guitar/samples/C2.flac"}
+    )
+
+    assert response.status_code == 503
+
+
+def test_admin_scripts_have_no_external_sources():
+    """CSP is script-src 'self': every admin script must be first-party."""
+    import re
+
+    root = Path(__file__).resolve().parents[1] / "app" / "static" / "admin"
+    html = (root / "index.html").read_text(encoding="utf-8")
+    sources = re.findall(r"<script[^>]+src=\"([^\"]+)\"", html)
+    assert sources
+    for source in sources:
+        assert not source.startswith("http://") and not source.startswith("https://"), source
+        assert source.startswith("./") or source.startswith("/"), source
+    editor = (root / "admin-tab-editor.js").read_text(encoding="utf-8")
+    assert "cdn" not in editor.lower()
+    assert "https://" not in editor

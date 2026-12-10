@@ -1103,6 +1103,7 @@
     el("songTimeSignatureDenominator").value = String(song?.time_signature_denominator ?? 4);
     el("songDifficulty").value = String(song?.difficulty ?? 1);
     el("songDuration").value = song?.duration_seconds ?? 180;
+    el("songRecommendedTuning").value = song?.recommended_tuning || "";
     el("songDailyWeekday").value =
       song?.daily_weekday === null || song?.daily_weekday === undefined
         ? ""
@@ -1183,6 +1184,9 @@
       time_signature_denominator: Number(el("songTimeSignatureDenominator").value),
       difficulty: Number(el("songDifficulty").value),
       duration_seconds: Number(el("songDuration").value),
+      // Player-facing tuning hint ("Standard", "Drop D", ...). Always sent so
+      // an empty field clears it; it never changes playback or scoring.
+      recommended_tuning: el("songRecommendedTuning").value.trim() || null,
       description: el("songDescription").value.trim() || null,
       // Which audio set makes the song playable. Always sent, so switching the
       // selector is saved on the next SAVE.

@@ -2074,3 +2074,85 @@ code {
 .tab-editor-hint {
   line-height: 1.5;
 }
+
+/* Timeline: audio lanes + draggable TABS lane. */
+.tab-editor-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tl-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.tl-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tl-check input {
+  accent-color: #ffc107;
+}
+
+.tl-label {
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tl-volume {
+  width: 110px;
+  accent-color: #ffc107;
+}
+
+.tl-body {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: #0b0f14;
+}
+
+.tl-labels {
+  flex: 0 0 104px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.tl-label-row {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  overflow: hidden;
+  color: var(--gb-muted, #8a94a6);
+  font-size: 0.64rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.tl-scroll {
+  flex: 1 1 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+#tlSvg {
+  display: block;
+  touch-action: none;
+  user-select: none;
+}
+
+.tab-editor .modal-body {
+  overflow: auto;
+}

@@ -778,6 +778,9 @@ private:
         // ``audio_mode`` from the server (additive): "stems" or "instrumental".
         // Absent means "stems"; it only decides which files are downloaded.
         juce::String audioMode{ "stems" };
+        //: Additive player-facing tuning hint ("Drop D", "DADGAD", ...). It is
+        //: only a label; the chart is still fitted to the player's instrument.
+        juce::String recommendedTuning;
         // Build readiness of the row (additive). ``playable`` is false when the
         // server no longer has a MIDI file (e.g. it was deleted in the admin
         // panel), so START must not offer a chart that cannot load.
@@ -991,7 +994,10 @@ private:
     juce::Slider instrumentalMixerVolumeSlider;
     juce::Label instrumentalMixerVolumeLabel;
     std::atomic<bool> instrumentalMixerEnabled{ true };
-    std::atomic<float> instrumentalMixerVolume{ 0.70f };
+    //: The instrumental is peak-normalised on load (a full mix is usually
+    //: quieter than four separate stems), so the fader starts at unity and
+    //: offers 2.0 of headroom.
+    std::atomic<float> instrumentalMixerVolume{ 1.0f };
     //: Written on the message/worker thread when a song is loaded, read by the
     //: audio callback to pick the instrumental gain instead of the stem gains.
     std::atomic<bool> instrumentalBackingActive{ false };
@@ -1286,6 +1292,10 @@ private:
     std::vector<GuitarSampleRegion> guitarSampleRegions;
     std::array<int, 128> guitarRegionForMidi{};
     std::atomic<bool> guitarSamplesLoaded{ false };
+    //: Recorded string-snap for dead notes (X). Preallocated on load; the audio
+    //: callback only reads it when ``deadNoteSampleLoaded`` is true.
+    juce::AudioBuffer<float> deadNoteSample;
+    std::atomic<bool> deadNoteSampleLoaded{ false };
 
     void loadGuitarSampleBank(const juce::File& assetsRoot);
     float renderGuitarSample(int midiNote, double elapsedOutputSamples, double outputSampleRate) const;
@@ -1320,7 +1330,8 @@ private:
         std::atomic<bool> loaded{ false };
     };
     std::array<ExternalAudioTrack, 4> externalAudioTracks;
-    bool loadExternalAudioTrack(size_t index, const juce::File& file);
+    bool loadExternalAudioTrack(size_t index, const juce::File& file,
+                                bool normaliseInstrumentalPeak = false);
     void prepareExternalAudioForSpeed(double speedPercent);
     // Keep the previous MIDI generator implementation in the source, but use
     // the external stem mixer during normal gameplay.

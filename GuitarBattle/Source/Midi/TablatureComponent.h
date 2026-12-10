@@ -22,6 +22,10 @@ public:
     void setTuning(const GuitarTuning::Tuning& newTuning,
                    const juce::String& name);
 
+    /** Original tuning of the loaded chart ("DROP D (D A D G B E) / CAPO 2").
+        Drawn as a read-only hint in the header; empty for a MIDI-only song. */
+    void setOriginalTuningHint(const juce::String& hint);
+
     void setPlayheadBeat(double beat);
     void setPlayheadRunning(bool shouldRun);
     void setCountInDisplay(bool active, int count);
@@ -90,6 +94,8 @@ private:
 
     GuitarTuning::Tuning tuning = GuitarTuning::standardTuning();
     juce::String tuningName = "STANDARD";
+    //: Original chart tuning, read-only. Kept in the static header layer.
+    juce::String originalTuningHint;
 
     static juce::Colour getFingerColour(int finger);
     juce::String getStringName(int stringIndex) const;
