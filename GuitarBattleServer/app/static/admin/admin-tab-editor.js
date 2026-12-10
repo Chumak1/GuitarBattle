@@ -1708,7 +1708,7 @@
       return state.timeline.peaksCache.get(cacheKey);
     }
     const data = buffer.getChannelData(0);
-    const peaks = new Float32Array(buckets);
+    const raw = new Float32Array(buckets);
     const stride = Math.max(1, Math.floor(data.length / (buckets * 64)));
 
     for (let i = 0; i < buckets; i += 1) {
@@ -1719,7 +1719,24 @@
         const value = Math.abs(data[j]);
         if (value > peak) peak = value;
       }
-      peaks[i] = Math.min(1, peak);
+      raw[i] = peak;
+    }
+
+    // A stem is mastered far below full scale, so raw absolute peaks draw a
+    // hairline. Normalise the envelope to its own robust maximum (99th
+    // percentile, so one loud transient does not flatten the rest): the
+    // loudest 1% of the lane reaches ~0.95, everything else keeps its shape.
+    // Near-silence stays flat instead of being amplified into noise.
+    const sorted = Array.from(raw).sort((a, b) => a - b);
+    const percentile = sorted[Math.min(sorted.length - 1,
+      Math.max(0, Math.floor(sorted.length * 0.99)))] || 0;
+
+    const peaks = new Float32Array(buckets);
+    if (percentile > 1.0e-4) {
+      const scale = Math.min(1000, 0.95 / percentile);
+      for (let i = 0; i < buckets; i += 1) {
+        peaks[i] = Math.min(1, raw[i] * scale);
+      }
     }
 
     if (!state.timeline.peaksCache) state.timeline.peaksCache = new Map();
@@ -1775,7 +1792,7 @@
     lanes.forEach((lane, index) => {
       const top = timelineLaneTop(index);
       const mid = top + TL.laneH / 2;
-      const half = TL.laneH / 2 - 3;
+      const half = TL.laneH / 2 - 2;
       parts.push(
         `<rect x="0" y="${top}" width="${width}" height="${TL.laneH}" fill="rgba(255,255,255,0.025)"></rect>`
       );
@@ -1798,19 +1815,34 @@
       }
 
       const key = lane.file.id || lane.file.download_url;
-      const buckets = Math.max(8, Math.floor(width / 2));
+      // One bucket per ~2 px is plenty for a 56 px lane; the cap keeps a
+      // zoomed-in 14k px timeline from building a multi-megabyte SVG path.
+      const buckets = Math.min(2000, Math.max(8, Math.floor(width / 2)));
       const peaks = peaksFor(key, buffer, buckets);
       const bucketWidth = width / buckets;
-      let path = "";
+
+      // Filled mirrored envelope: top edge left→right, bottom edge right→left,
+      // closed. This fills the lane and reads like a DAW waveform instead of
+      // the previous hairline.
+      let topPath = "";
+      let bottomPath = "";
       for (let i = 0; i < buckets; i += 1) {
-        const amplitude = peaks[i] * half;
-        if (amplitude < 0.4) continue;
-        const x = (i + 0.5) * bucketWidth;
-        path += `M${x.toFixed(1)},${(mid - amplitude).toFixed(1)}L${x.toFixed(1)},${(mid + amplitude).toFixed(1)}`;
+        const amplitude = Math.max(0, Math.min(1, peaks[i])) * half;
+        const x = ((i + 0.5) * bucketWidth).toFixed(1);
+        const topY = (mid - amplitude).toFixed(1);
+        const bottomY = (mid + amplitude).toFixed(1);
+        topPath += (i === 0 ? "M" : "L") + `${x},${topY}`;
+        bottomPath = `L${x},${bottomY}` + bottomPath;
       }
+
       parts.push(
-        `<path d="${path}" stroke="#5f8f7a" stroke-width="${Math.max(1, bucketWidth * 0.8)}"
-               fill="none" stroke-linecap="round"></path>`
+        `<line x1="0" y1="${mid}" x2="${width}" y2="${mid}"
+               stroke="rgba(255,255,255,0.10)" stroke-width="1"></line>`
+      );
+      parts.push(
+        `<path d="${topPath}${bottomPath}Z" fill="#5fbf9a" fill-opacity="0.62"
+               stroke="#8fe8bd" stroke-width="1.2" stroke-opacity="0.9"
+               stroke-linejoin="round"></path>`
       );
     });
 
