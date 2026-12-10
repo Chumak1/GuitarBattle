@@ -30,6 +30,8 @@
   const BOTTOM = 46;
   const NOTE_RADIUS = 11;
   const MIN_BEATS = 32;
+  //: The editor is a six-string tablature: row 0 is the highest string.
+  const STRING_ROWS = 6;
 
   const TECHNIQUES = [
     { id: "none", label: "NONE", name: "Обычная нота",
@@ -87,7 +89,35 @@
       description: "форшлаг, короткая нота перед основной." },
   ];
 
-  const STRING_NAMES = ["e", "B", "G", "D", "A", "E"];
+  //: Standard tuning, highest string first (chart order). This is only the
+  //: fallback: the labels under the staff and in the string <select> always
+  //: come from the chart's own ``tuning`` (a Drop D song ends on D, not E).
+  const DEFAULT_STRING_TUNING = [64, 59, 55, 50, 45, 40];
+
+  /** MIDI note -> "C", "C#", … (the same names the tuning badge shows). */
+  function noteName(midi) {
+    const value = Number(midi);
+    if (!Number.isFinite(value)) return "?";
+    return NOTE_NAMES[((Math.round(value) % 12) + 12) % 12];
+  }
+
+  /** Open-string notes in chart order, one per row (0 = highest string). */
+  function stringTuning() {
+    const tuning = state.chart && Array.isArray(state.chart.tuning)
+      ? state.chart.tuning
+      : [];
+    const result = [];
+    for (let index = 0; index < STRING_ROWS; index += 1) {
+      const midi = Number(tuning[index]);
+      result.push(Number.isFinite(midi) ? midi : DEFAULT_STRING_TUNING[index]);
+    }
+    return result;
+  }
+
+  /** Left-hand string labels, derived from the tuning the importer stored. */
+  function stringLabels() {
+    return stringTuning().map(noteName);
+  }
 
   //: Initial per-role mix, mirrored from the server schema. The MIDI GTR synth
   //: is not part of this map: it is not a recorded track.
@@ -193,6 +223,8 @@
       totalBeats: 0,
       audioMode: "stems",
       defaultsApplied: false,
+      //: Token of the start that is still loading/decoding audio, or null.
+      starting: null,
     },
     guitarVolume: 0.8,
   };
@@ -313,6 +345,10 @@
                         title="Заменить чарт файлом Guitar Pro">
                   <i class="bi bi-file-earmark-music me-1"></i>Guitar Pro
                 </button>
+                <button type="button" class="btn btn-outline-warning btn-sm" id="tabEditorClear"
+                        title="Убрать все ноты из чарта (сохраняет песню и её файлы; запись — по кнопке «Сохранить»)">
+                  <i class="bi bi-eraser me-1"></i>Очистить
+                </button>
                 <button type="button" class="btn btn-outline-danger btn-sm" id="tabEditorDelete" title="Удалить ноту">
                   <i class="bi bi-trash3"></i>
                 </button>
@@ -344,7 +380,8 @@
               Клик по ноте — выбрать и перейти к ней. Клик по пустому месту в табах — точка старта
               (с какого места играть). «B» — режим добавления нот: клик по строке
               ставит ноту, повторное «B» возвращает в режим воспроизведения.
-              Space — пауза/продолжить, R — в начало, Esc — выйти из добавления.
+              Space — пауза/продолжить, R — в начало, Delete — удалить выбранную
+              ноту, Esc — выйти из добавления.
               Dead note (X) звучит записанным щелчком струны и не участвует в скоринге.
             </div>
 
@@ -426,6 +463,7 @@
       effectsGroup: byId("tabEditorEffects"),
       string: byId("tabEditorString"),
       deleteButton: byId("tabEditorDelete"),
+      clearButton: byId("tabEditorClear"),
       stats: byId("tabEditorStats"),
       play: byId("tabEditorPlay"),
       preview: byId("tabEditorPreview"),
@@ -453,10 +491,8 @@
     state.elements.duration.innerHTML = DURATIONS.map(
       (item) => `<option value="${item.value}">${item.label}</option>`
     ).join("");
-    state.elements.string.innerHTML = STRING_NAMES.map(
-      (name, index) =>
-        `<option value="${index}">${index + 1} (${name})</option>`
-    ).join("");
+    // The string names follow the chart's tuning; see renderStringOptions().
+    renderStringOptions();
     state.elements.techniqueGroup.innerHTML = TECHNIQUES.map(
       (technique) =>
         `<button type="button" class="btn btn-outline-light" data-technique="${technique.id}"
@@ -547,6 +583,7 @@
       render();
     });
     el.deleteButton.addEventListener("click", () => deleteSelected());
+    el.clearButton.addEventListener("click", () => clearChart());
     el.zoomIn.addEventListener("click", () => setZoom(1.2));
     el.zoomOut.addEventListener("click", () => setZoom(1 / 1.2));
     el.preview.addEventListener("click", () => togglePreview());
@@ -714,12 +751,12 @@
   // concatenated badge string. Text rows sit above the head (vibrato closest),
   // staccato is a dot, ghost is parentheses, natural harmonic a diamond, grace
   // a small note before the head; palm mute and let ring also run spanners
-  // under the staff so they never cover the next note.
+  // under the staff so they never cover the next note. Vibrato is not in this
+  // table: it is a wave drawn *inside* the note body, spanning its duration.
   const EFFECT_TEXT = {
     accent: ">",
     heavy_accent: ">>",
     tapping: "T",
-    vibrato: "~",
     trill: "tr~~",
     tremolo: "///",
     harmonic_artificial: "H<>",
@@ -729,7 +766,7 @@
     grace: "gr",
   };
   const EFFECT_ROWS = [
-    ["vibrato", "accent", "heavy_accent", "tapping"],
+    ["accent", "heavy_accent", "tapping"],
     ["trill", "tremolo", "harmonic_artificial", "harmonic_pinch"],
     ["palm_mute", "let_ring", "grace"],
   ];
@@ -837,7 +874,7 @@
     }
 
     // Spanners under the staff: P.M. dashed line and let-ring bracket.
-    const tailY = stringY(5) + 20;
+    const tailY = stringY(STRING_ROWS - 1) + 20;
     if (effects.includes("palm_mute")) {
       const endX = spannerEndX(note, notes, (other) =>
         !(Array.isArray(other.effects) && other.effects.includes("palm_mute")));
@@ -863,11 +900,49 @@
     }
   }
 
+  /** Guitar Pro names a bend in **quarter tones** and keeps the fraction:
+   * 1/4, 1/2, 3/4, 1, 1 1/4, 1 1/2, 1 3/4, 2, … The chart stores semitones,
+   * so 1 semitone is «1/2» and 0.5 is «1/4». Printing the semitone count
+   * itself showed «1» where Guitar Pro prints «1/2». The client (2.0.22,
+   * ``TablatureComponent::drawNote``) uses exactly this mapping. */
   function bendLabel(semitones) {
-    if (semitones < 1) return "1/2";
-    if (semitones < 1.5) return "1";
-    if (semitones < 2) return "1 1/2";
-    return String(Math.round(semitones));
+    const quarterTones = Math.max(1, Math.round(Math.abs(Number(semitones) || 0) * 2));
+    const whole = Math.floor(quarterTones / 4);
+    const fraction = quarterTones % 4;
+    if (fraction === 0) return String(whole);
+    const suffix = fraction === 1 ? "1/4" : fraction === 2 ? "1/2" : "3/4";
+    return whole > 0 ? `${whole} ${suffix}` : suffix;
+  }
+
+  /** Vibrato: a wave inside the note body, as long as the note lasts.
+   * The capsule width already follows ``duration_beats``, so the wave itself
+   * shows how long the vibrato has to be played. Mirrors the game renderer
+   * (``TablatureComponent::drawNote``): same amplitude, period and position.
+   * The editor's note head is dark (the game draws a light head and inks the
+   * wave with the page colour), so the wave uses the light ink here — a dark
+   * stroke would be invisible on ``rgba(12,16,22)``. */
+  function drawVibratoWave(bodyX, capsuleWidth, y, parts) {
+    const left = bodyX + 3.5;
+    const right = bodyX + capsuleWidth - 3.5;
+    const waveWidth = right - left;
+    if (waveWidth <= 3) return;
+
+    const amplitude = Math.max(1.2, NOTE_RADIUS * 0.15);
+    const waveY = y + NOTE_RADIUS * 0.68;
+    const periods = Math.max(2, Math.min(12, Math.round(waveWidth / (NOTE_RADIUS * 0.9))));
+    const steps = periods * 8;
+
+    let path = "";
+    for (let step = 0; step <= steps; step += 1) {
+      const t = step / steps;
+      const px = left + waveWidth * t;
+      const py = waveY + Math.sin(t * Math.PI * 2 * periods) * amplitude;
+      path += `${step === 0 ? "M" : "L"}${px.toFixed(2)},${py.toFixed(2)}`;
+    }
+    parts.push(
+      `<path d="${path}" fill="none" stroke="rgba(255,255,255,0.72)"
+             stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>`
+    );
   }
 
   /** The destination note of a slide: the next note on the same string. */
@@ -891,7 +966,7 @@
 
     const beats = totalBeats();
     const width = noteX(beats) + 24;
-    const height = TOP + 5 * STRING_GAP + BOTTOM;
+    const height = TOP + (STRING_ROWS - 1) * STRING_GAP + BOTTOM;
     const measure = beatsPerMeasure();
     const notes = sortedNotes();
 
@@ -904,7 +979,7 @@
     for (let beat = 0; beat <= beats + 0.001; beat += measure) {
       const x = noteX(beat);
       parts.push(
-        `<line x1="${x}" y1="${TOP - 16}" x2="${x}" y2="${stringY(5) + 16}"
+        `<line x1="${x}" y1="${TOP - 16}" x2="${x}" y2="${stringY(STRING_ROWS - 1) + 16}"
                stroke="rgba(255,255,255,0.28)" stroke-width="1.4"></line>`
       );
       parts.push(
@@ -917,7 +992,7 @@
       if (Math.abs(beat % measure) < 0.001) continue;
       const x = noteX(beat);
       parts.push(
-        `<line x1="${x}" y1="${TOP - 6}" x2="${x}" y2="${stringY(5) + 6}"
+        `<line x1="${x}" y1="${TOP - 6}" x2="${x}" y2="${stringY(STRING_ROWS - 1) + 6}"
                stroke="rgba(255,255,255,0.10)" stroke-width="1"></line>`
       );
     }
@@ -926,22 +1001,24 @@
       if (Math.abs(beat % 1) < 0.001) continue;
       const x = noteX(beat);
       parts.push(
-        `<line x1="${x}" y1="${TOP - 2}" x2="${x}" y2="${stringY(5) + 2}"
+        `<line x1="${x}" y1="${TOP - 2}" x2="${x}" y2="${stringY(STRING_ROWS - 1) + 2}"
                stroke="rgba(255,255,255,0.035)" stroke-width="1"></line>`
       );
     }
 
-    // String lines and names (0 = high E at the top, like Guitar Pro).
-    for (let string = 0; string < 6; string += 1) {
+    // String lines and names (0 = highest string at the top, like Guitar Pro).
+    // The names are the chart's tuning: Drop D shows D under the low string.
+    const labels = stringLabels();
+    for (let string = 0; string < STRING_ROWS; string += 1) {
       const y = stringY(string);
       parts.push(
         `<line x1="${LEFT - 10}" y1="${y}" x2="${width - 16}" y2="${y}"
                stroke="rgba(255,255,255,${0.34 + string * 0.05})"
-               stroke-width="${1 + (5 - string) * 0.16}"></line>`
+               stroke-width="${1 + (STRING_ROWS - 1 - string) * 0.16}"></line>`
       );
       parts.push(
         `<text x="${LEFT - 44}" y="${y + 4}" fill="rgba(255,255,255,0.72)"
-               font-size="11" font-family="inherit">${STRING_NAMES[string]}</text>`
+               font-size="11" font-family="inherit">${escapeHtml(labels[string] || "")}</text>`
       );
     }
     // Standard tablature "TAB" bracket.
@@ -987,6 +1064,17 @@
                font-size="13" font-weight="600"
                font-family="inherit">${escapeHtml(glyph)}</text>`
       );
+
+      // Vibrato lives inside the body: the wave is as long as the note, so the
+      // tablature shows how long the vibrato must be played. The fret digit is
+      // centred on the attack and the wave sits in the lower part of the head.
+      if (
+        !isDead
+        && Array.isArray(note.effects)
+        && note.effects.includes("vibrato")
+      ) {
+        drawVibratoWave(bodyX, capsuleWidth, y, parts);
+      }
 
       // Effects: each one at its Guitar Pro position, generated from the same
       // `effects` array the toolbar toggles and the PUT saves.
@@ -1046,7 +1134,7 @@
       const startX = noteX(state.playStartBeat || 0);
       parts.push(
         `<line id="tabStartMarker" x1="${startX}" y1="${TOP - 14}" x2="${startX}"
-               y2="${stringY(5) + 16}" stroke="#4fd1c5" stroke-width="1.5"
+               y2="${stringY(STRING_ROWS - 1) + 16}" stroke="#4fd1c5" stroke-width="1.5"
                stroke-dasharray="4 3"></line>`
       );
     }
@@ -1055,7 +1143,7 @@
     // last in the SVG, so it is painted over every note, and moved by
     // movePlayhead() without re-rendering the grid.
     parts.push(
-      `<line id="tabPlayhead" x1="0" y1="${TOP - 16}" x2="0" y2="${stringY(5) + 18}"
+      `<line id="tabPlayhead" x1="0" y1="${TOP - 16}" x2="0" y2="${stringY(STRING_ROWS - 1) + 18}"
              stroke="#ffc107" stroke-width="2" style="display:none"></line>`
     );
 
@@ -1088,7 +1176,7 @@
     // Original tuning of the imported Guitar Pro chart, high E first. It is
     // informational: the game fits the chart to the player's own tuning.
     const tuning = Array.isArray(chart.tuning) ? chart.tuning : [];
-    const names = tuning.map((midi) => NOTE_NAMES[((Number(midi) % 12) + 12) % 12]);
+    const names = tuning.map(noteName);
     const key = tuning.join(",");
     const presets = {
       "64,59,55,50,45,40": "Standard",
@@ -1125,9 +1213,28 @@
     }
   }
 
+  /** Rebuild the string <select> from the chart tuning.
+   * Called from every render, but it only touches the DOM when the labels
+   * changed, so the focused <select> is not re-created on each edit. */
+  function renderStringOptions() {
+    const el = state.elements;
+    if (!el.string) return;
+    const labels = stringLabels();
+    const key = labels.join(" ");
+    if (el.string.dataset.tuningKey === key) return;
+    const previous = el.string.value;
+    el.string.dataset.tuningKey = key;
+    el.string.innerHTML = labels.map(
+      (name, index) =>
+        `<option value="${index}">${index + 1} (${escapeHtml(name)})</option>`
+    ).join("");
+    if (previous) el.string.value = previous;
+  }
+
   function syncToolbar() {
     const el = state.elements;
     const note = selectedNote();
+    renderStringOptions();
     el.fret.value = note ? note.fret : 0;
     el.string.value = note ? note.string : 0;
     el.duration.value = String(note ? nearestDuration(note.duration_beats) : 1);
@@ -1360,8 +1467,41 @@
     if (!note) return;
     state.chart.notes = state.chart.notes.filter((item) => item.id !== note.id);
     state.selectedId = null;
+    state.drag = null;
+    markDirty();
+    // The tab grid and the timeline's TABS lane read the same chart: both have
+    // to drop the note. The playhead position is kept (render() re-applies
+    // state.lastPlayheadBeat) and the scroll offset is not touched.
+    render();
+    drawTimeline();
+  }
+
+  /** Throw away every note of the imported/edited chart, keeping the song and
+   * its files. In-memory only: the Save button is what persists it (the PUT
+   * accepts an empty ``notes`` array and regenerates a note-less MIDI). */
+  function clearChart() {
+    const chart = state.chart;
+    if (!chart) return;
+    if (!chart.notes.length) {
+      toast("Чарт уже пуст");
+      return;
+    }
+    const confirmed = window.confirm(
+      `Убрать все ноты из чарта (${chart.notes.length})?\n\n`
+      + "Песня и её файлы останутся на месте. Запись произойдёт только по кнопке «Сохранить»."
+    );
+    if (!confirmed) return;
+    stopAllAudio();
+    chart.notes = [];
+    state.selectedId = null;
+    state.drag = null;
+    state.playStartBeat = 0;
+    state.pausedBeat = null;
+    state.pausedKind = null;
     markDirty();
     render();
+    drawTimeline();
+    setTimelineStatus("чарт очищен — нажмите «Сохранить»");
   }
 
   // -------------------------------------------------------------------------
@@ -1399,11 +1539,16 @@
     // Preview is exclusive with the chart transport: never layer the full mix
     // over the stems/guitar. stopAllAudio() also stops a previous preview.
     stopAllAudio();
+    // Any stop (Space, Stop, the transport starting) invalidates this preview
+    // while it downloads, so the two can never play at the same time.
+    const token = transportToken;
 
     try {
       const detail = await api(`/admin/songs/${state.songId}`);
+      if (transportToken !== token) return;
       if (!detail.ok) return;
       const body = await detail.json();
+      if (transportToken !== token) return;
       const url = body.preview_url;
       if (!url) {
         el.alert.textContent = "Preview Song не загружен: добавьте его в „Файлах“ песни.";
@@ -1411,13 +1556,17 @@
         return;
       }
       const response = await fetch(url, { headers: authHeaders() });
+      if (transportToken !== token) return;
       if (!response.ok) {
         throw new Error(`Не удалось загрузить Preview (${response.status})`);
       }
-      previewObjectUrl = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      if (transportToken !== token) return;
+      previewObjectUrl = URL.createObjectURL(blob);
       previewAudio = new Audio(previewObjectUrl);
       previewAudio.addEventListener("ended", stopPreview, { once: true });
       await previewAudio.play();
+      if (!previewAudio) return; // stopped while play() was pending
       el.preview.classList.add("active");
       el.preview.innerHTML = '<i class="bi bi-stop-fill"></i>';
     } catch (error) {
@@ -1946,7 +2095,7 @@
     },
 
     async load() {
-      setTimelineStatus("банк гитары: загрузка…");
+      setBackgroundStatus("банк гитары: загрузка…");
       const response = await fetch(`${CLIENT_ASSETS}/manifest`, {
         headers: authHeaders(),
       });
@@ -1995,9 +2144,11 @@
       }
 
       this.ready = this.map.some(Boolean);
-      setTimelineStatus(this.ready
-        ? `банк: ${sfz.path}, ${this.regions.length} регионов`
-        : "банк гитары: нет пригодных регионов", !this.ready);
+      if (this.ready) {
+        setBackgroundStatus(`банк: ${sfz.path}, ${this.regions.length} регионов`);
+      } else {
+        setTimelineStatus("банк гитары: нет пригодных регионов", true);
+      }
       return this;
     },
 
@@ -2099,7 +2250,7 @@
         await this.loadRegion(region);
       }
       if (hasDead) await this.loadDeadSample();
-      setTimelineStatus(
+      setBackgroundStatus(
         `банк: ${this.sfzPath}, регионов: ${this.regions.length}, сэмплов: ${needed.size}`
       );
     },
@@ -2109,7 +2260,7 @@
       this.deadTried = true;
 
       if (!this.deadPath) {
-        setTimelineStatus("семпл X не найден в банке — короткий щелчок");
+        setBackgroundStatus("семпл X не найден в банке — короткий щелчок");
         return;
       }
 
@@ -2618,6 +2769,15 @@
     el.tlStatus.classList.toggle("text-secondary", !isError);
   }
 
+  /** Background audio diagnostics (bank/metronome loading). They must never
+   * replace the transport line: a slow bank load used to overwrite «пауза —
+   * Space продолжит» right after the pause, which looked like the pause had
+   * not happened. Errors still go through setTimelineStatus(). */
+  function setBackgroundStatus(text) {
+    if (state.timeline.transport || state.pausedBeat != null) return;
+    setTimelineStatus(text);
+  }
+
   async function loadSongDetail() {
     try {
       const response = await api(`/admin/songs/${state.songId}`);
@@ -2803,15 +2963,63 @@
     state.timeline.raf = requestAnimationFrame(tick);
   }
 
+  // --- Async start guard --------------------------------------------------
+  // playTimeline()/startGuitarOnly() await a download, a decode and the audio
+  // context resume before they schedule anything. Without a guard, a Space
+  // pressed in that window finds no transport and simply starts a *second*
+  // playback: the first, still-pending start then schedules its sources with
+  // nobody holding them, so the instrumental kept playing after the pause.
+  // Every stop/pause bumps the token; a start that sees a changed token aborts
+  // before it schedules, and only one start can be pending at a time.
+  let transportToken = 0;
+
+  /** Claim the single start slot; returns its token, or null when busy. */
+  function beginStart() {
+    const el = state.elements;
+    if (state.timeline.starting !== null) return null;
+    state.timeline.starting = transportToken;
+    if (el.tlPlay) el.tlPlay.disabled = true;
+    if (el.play) el.play.disabled = true;
+    return state.timeline.starting;
+  }
+
+  /** Release the start slot if it is still the one we claimed. */
+  function endStart(token) {
+    if (state.timeline.starting !== token) return;
+    state.timeline.starting = null;
+    const el = state.elements;
+    if (el.tlPlay) el.tlPlay.disabled = false;
+    if (el.play) el.play.disabled = false;
+  }
+
+  /** Abort a pending start (Space during «готовим аудио…», Stop, pause). */
+  function invalidatePendingStart() {
+    transportToken += 1;
+    if (state.timeline.starting === null) return false;
+    state.timeline.starting = null;
+    const el = state.elements;
+    if (el.tlPlay) el.tlPlay.disabled = false;
+    if (el.play) el.play.disabled = false;
+    return true;
+  }
+
+  function cancelPendingStart() {
+    if (!invalidatePendingStart()) return false;
+    setTimelineStatus("старт отменён");
+    return true;
+  }
+
   async function playTimeline(fromBeat) {
     if (!state.chart || state.busy) return;
     const el = state.elements;
     const from = Math.max(0, Number(fromBeat) || 0);
-    el.tlPlay.disabled = true;
     stopAllAudio();
+    const token = beginStart();
+    if (token === null) return;
     try {
       setTimelineStatus("готовим аудио…");
       await ensureTimelineAudio();
+      if (token !== transportToken) return;
       // The waveform appears as soon as the first decode finished, and the
       // grid grows if the decoded audio is longer than the metadata.
       render();
@@ -2829,11 +3037,14 @@
       }
       if (withGuitar) {
         await GuitarSampler.ensure();
+        if (token !== transportToken) return;
         await GuitarSampler.preload(state.chart);
+        if (token !== transportToken) return;
       }
 
       // Sources must be scheduled into a running context, not a suspended one.
       const ctx = await ensureAudioRunning();
+      if (token !== transportToken) return;
 
       const secondsForBeat = makeBeatToSeconds(state.chart);
       const secondsToBeat = makeSecondsToBeat(state.chart);
@@ -2914,7 +3125,7 @@
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
-      el.tlPlay.disabled = false;
+      endStart(token);
     }
   }
 
@@ -2939,6 +3150,15 @@
     if (!state.chart) return;
     if (state.timeline.transport) {
       pauseTransport();
+      return;
+    }
+    // Space while «готовим аудио…» cancels the pending start instead of
+    // queueing a second one: otherwise the first would start after the pause.
+    if (cancelPendingStart()) {
+      state.pausedBeat = state.playStartBeat;
+      state.pausedKind = null;
+      movePlayhead(state.playStartBeat);
+      setTimelineStatus("пауза — Space продолжит");
       return;
     }
     const from = state.pausedBeat != null ? state.pausedBeat : state.playStartBeat;
@@ -3014,11 +3234,46 @@
     return Boolean(wrapper && wrapper.classList.contains("show"));
   }
 
+  //: Input types that consume text: editor shortcuts must never fire there.
+  const TEXT_INPUT_TYPES = new Set([
+    "text",
+    "search",
+    "number",
+    "email",
+    "password",
+    "tel",
+    "url",
+    "date",
+    "datetime-local",
+    "month",
+    "week",
+    "time",
+    "color",
+    "file",
+  ]);
+
+  /** True for real text entry (the fret field, a textarea, contenteditable).
+   * A slider or a checkbox is *not* a typing target any more: the transport
+   * shortcuts must keep working after the admin drags the volume. */
   function isTypingTarget(target) {
     if (!target) return false;
+    if (target.isContentEditable) return true;
     const tag = String(target.tagName || "").toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select"
-      || Boolean(target.isContentEditable);
+    if (tag === "textarea") return true;
+    if (tag !== "input") return false;
+    const type = String(target.type || "text").toLowerCase();
+    return TEXT_INPUT_TYPES.has(type);
+  }
+
+  /** Space activates a focused button/select natively: leave it alone so a
+   * keyboard user can still press the control. Sliders and checkboxes do not
+   * consume Space, so there it pauses/resumes the transport. */
+  function isSpaceActivationTarget(target) {
+    const tag = String((target && target.tagName) || "").toLowerCase();
+    if (tag === "button" || tag === "a" || tag === "select") return true;
+    if (tag !== "input") return false;
+    const type = String(target.type || "").toLowerCase();
+    return type === "button" || type === "submit" || type === "reset";
   }
 
   function onEditorKeyDown(event) {
@@ -3026,8 +3281,16 @@
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
     if (event.code === "Space" || event.key === " ") {
+      if (isSpaceActivationTarget(event.target)) return;
       event.preventDefault();
       togglePlayback();
+      return;
+    }
+    // Delete / Backspace remove the selected note, exactly like the trash
+    // button. preventDefault also stops Backspace from navigating back.
+    if (event.key === "Delete" || event.key === "Backspace") {
+      event.preventDefault();
+      deleteSelected();
       return;
     }
     // R / К (Russian layout): restart from the chosen start.
@@ -3049,26 +3312,30 @@
   }
 
   async function toggleGuitarOnly() {
-    const el = state.elements;
     if (!state.chart) return;
     // Any running transport (stems and/or guitar) stops on the second click.
     if (state.timeline.transport || GuitarSampler.sources.length) {
       stopAllAudio();
       return;
     }
+    if (cancelPendingStart()) return;
     await startGuitarOnly(state.playStartBeat);
   }
 
   /** Guitar-only transport from ``fromBeat``; shares the playhead machinery. */
   async function startGuitarOnly(fromBeat) {
-    const el = state.elements;
     if (!state.chart) return;
-    el.play.disabled = true;
+    const token = beginStart();
+    if (token === null) return;
+    const el = state.elements;
     try {
       await GuitarSampler.ensure();
+      if (token !== transportToken) return;
       await GuitarSampler.preload(state.chart);
+      if (token !== transportToken) return;
       // Await the resume: scheduling into a suspended context is silent.
       const ctx = await ensureAudioRunning();
+      if (token !== transportToken) return;
       const startAt = ctx.currentTime + 0.1;
       const from = Math.max(0, Number(fromBeat) || 0);
       GuitarSampler.playChart(state.chart, startAt, from, 1.0);
@@ -3108,11 +3375,15 @@
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
-      el.play.disabled = false;
+      endStart(token);
     }
   }
 
   function stopAllAudio() {
+    // Bump the token first: a start that is still waiting on its download or
+    // decode must abort instead of scheduling an orphaned instrumental that
+    // nobody could stop afterwards.
+    invalidatePendingStart();
     const transport = state.timeline.transport;
     if (transport) {
       for (const source of transport.sources) {
@@ -3290,6 +3561,7 @@
       totalBeats: 0,
       audioMode: "stems",
       defaultsApplied: false,
+      starting: null,
     };
     setTimelineStatus("звук не загружен");
     if (state.elements.tlStop) state.elements.tlStop.disabled = true;
