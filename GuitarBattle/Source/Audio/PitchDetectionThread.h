@@ -865,6 +865,7 @@ public:
                                                     pendingBendIndex,
                                                     static_cast<int>(
                                                         evaluation.scoringResult.note.quality));
+                                                owner.flashTabNote(pendingBendIndex);
 
                                                 const int newScore = owner.gameplayStats.recordHit(
                                                     evaluation.scoringResult.score,
@@ -1099,6 +1100,7 @@ public:
                                                     targetIndex,
                                                     static_cast<int>(
                                                         evaluation.scoringResult.note.quality));
+                                                owner.flashTabNote(targetIndex);
 
                                                 const int newScore = owner.gameplayStats.recordHit(
                                                     evaluation.scoringResult.score, evaluation.scoringResult.note.quality);
@@ -1310,13 +1312,37 @@ public:
                                         //==================================================
                                         // CORRECT NOTE + CORRECT TIMING
 
-                                        // A bent note is right on the base
-                                        // pitch; the pull itself is checked for
-                                        // the next ~0.9 s (see the bend phase at
-                                        // the top of the game-mode block).
+                                        // A bent/slid note starts on the written
+                                        // pitch; the target must arrive by the
+                                        // chart's own ramp time, not a fixed
+                                        // 0.9 s. Long slow bends (2+ beats at a
+                                        // low BPM) need their full window.
                                         if (target.hasBend() && ! preBend
                                             && ! target.isMuted)
                                         {
+                                            const double bpmNow = juce::jmax(
+                                                20.0,
+                                                owner.gameSession.getBpm());
+                                            const double reachBeats =
+                                                target.bendReachBeats > 0.01
+                                                    ? target.bendReachBeats
+                                                    : (target.isSlide()
+                                                        ? juce::jmax(
+                                                            0.25,
+                                                            target.durationBeats * 0.5)
+                                                        : 0.0);
+                                            double deadlineSeconds =
+                                                reachBeats * 60.0 / bpmNow + 0.25;
+
+                                            // An open-ended slide has no pitch
+                                            // target to reach: keep it short.
+                                            if (target.isSlide()
+                                                && target.slideTargetFret < 0)
+                                                deadlineSeconds = 0.35;
+
+                                            deadlineSeconds = juce::jlimit(
+                                                0.25, 4.0, deadlineSeconds);
+
                                             pendingBendIndex = currentTargetIndex;
                                             pendingBendTimingMs = timingErrorMs;
                                             pendingBendTargetFrequency =
@@ -1324,7 +1350,8 @@ public:
                                                 * std::pow(2.0, target.bendSemitones / 12.0);
                                             pendingBendReachedAt = 0;
                                             pendingBendDeadlineSample = scoreOnset
-                                                + static_cast<std::uint64_t>(sampleRate * 0.9);
+                                                + static_cast<std::uint64_t>(
+                                                    sampleRate * deadlineSeconds);
 
                                             const bool slideNote = target.isSlide();
                                             juce::MessageManager::callAsync([this, slideNote]
@@ -1345,6 +1372,7 @@ public:
                                                 currentTargetIndex,
                                                 static_cast<int>(
                                                     scoringResult.note.quality));
+                                            owner.flashTabNote(currentTargetIndex);
 
                                             const int scoreToAdd =
                                                 scoringResult.score;

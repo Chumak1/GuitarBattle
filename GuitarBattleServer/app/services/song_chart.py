@@ -201,6 +201,7 @@ def chart_from_document(document: GuitarProDocument, *, source: str) -> dict:
                 ),
                 "bend_semitones": max(0.0, float(note.bend_semitones or 0.0)),
                 "bend_reach_beats": max(0.0, float(note.bend_reach_beats or 0.0)),
+                "effects": list(note.effects or []),
                 "dead": bool(note.muted),
             }
         )
@@ -361,6 +362,7 @@ def chart_to_document(chart: dict) -> GuitarProDocument:
             technique="dead" if dead else technique,
             slide_direction=note.get("slide_direction"),
             slide_target_fret=note.get("slide_target_fret"),
+            effects=list(note.get("effects") or []),
         )
         converted.bend_semitones = float(note.get("bend_semitones") or 0.0)
         converted.bend_reach_beats = float(note.get("bend_reach_beats") or 0.0)

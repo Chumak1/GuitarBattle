@@ -949,3 +949,168 @@ def test_chart_total_beats_is_never_shorter_than_the_last_note():
         }
     )
     assert chart.total_beats == 12
+
+
+def test_gp5_combined_effects_stay_one_note():
+    """Vibrato/palm mute/etc. are effects on one note, never extra attacks."""
+    data = _build_gp5(
+        notes=[
+            (
+                3,
+                1,
+                guitarpro.NoteType.normal,
+                None,
+                {
+                    "vibrato": True,
+                    "palm_mute": True,
+                    "let_ring": True,
+                    "staccato": True,
+                    "accent": True,
+                    "heavy_accent": True,
+                    "ghost": True,
+                    "harmonic": True,
+                    "tremolo": True,
+                    "trill": True,
+                },
+            )
+        ]
+    )
+    chart = chart_from_document(
+        parse_guitar_pro_document(data, "effects.gp5"), source="guitar_pro"
+    )
+    assert len(chart["notes"]) == 1
+    assert set(chart["notes"][0]["effects"]) == {
+        "vibrato",
+        "palm_mute",
+        "let_ring",
+        "staccato",
+        "accent",
+        "heavy_accent",
+        "ghost",
+        "harmonic_natural",
+        "tremolo",
+        "trill",
+    }
+
+
+def test_gp5_tie_extends_the_previous_note():
+    data = _build_gp5(
+        notes=[
+            (3, 1, guitarpro.NoteType.normal, None),
+            (3, 1, guitarpro.NoteType.tie, None),
+        ]
+    )
+    chart = chart_from_document(
+        parse_guitar_pro_document(data, "tie.gp5"), source="guitar_pro"
+    )
+    assert len(chart["notes"]) == 1
+    assert chart["notes"][0]["duration_beats"] == pytest.approx(2.0)
+
+
+def test_effects_round_trip_through_the_chart_api(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "notes": [
+            {
+                "string": 0,
+                "fret": 3,
+                "start_beat": 0,
+                "duration_beats": 2,
+                "effects": ["vibrato", "palm_mute"],
+            }
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["chart"]["notes"][0]["effects"] == ["vibrato", "palm_mute"]
+
+    bad = db_client.put(
+        _chart_url(song["id"]),
+        json={**payload, "notes": [{**payload["notes"][0], "effects": ["nope"]}]},
+        headers=_admin_headers(admin_user),
+    )
+    assert bad.status_code == 422
+
+
+def test_effect_flag_round_trip_in_the_editor_payload(db_client, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "notes": [
+            {
+                "string": 0,
+                "fret": 3,
+                "start_beat": 0,
+                "duration_beats": 1,
+                "effects": ["vibrato"],
+                "technique": "hammer_on",
+            }
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.json()["chart"]["notes"][0]["technique"] == "hammer_on"
+    assert saved.json()["chart"]["notes"][0]["effects"] == ["vibrato"]
+
+
+def test_gpif_combined_effects_and_tapping():
+    xml = """<?xml version="1.0" encoding="utf-8"?>
+<GPIF>
+  <MasterTrack><Automations>
+    <Automation><Type>Tempo</Type><Bar>0</Bar><Position>0</Position><Value>120 2</Value></Automation>
+  </Automations></MasterTrack>
+  <Tracks><Track id="0"><Name>Lead</Name>
+    <InstrumentSet><Type>electricGuitar</Type></InstrumentSet>
+    <Staves><Staff><Properties>
+      <Property name="Tuning"><Pitches>40 45 50 55 59 64</Pitches></Property>
+    </Properties></Staff></Staves>
+  </Track></Tracks>
+  <MasterBars><MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar></MasterBars>
+  <Bars><Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar></Bars>
+  <Voices><Voice id="0"><Beats>0</Beats></Voice></Voices>
+  <Beats><Beat id="0"><Rhythm ref="0"/><Notes>0</Notes></Beat></Beats>
+  <Notes><Note id="0"><Properties>
+    <Property name="Midi"><Number>64</Number></Property>
+    <Property name="String"><String>0</String></Property>
+    <Property name="Fret"><Fret>0</Fret></Property>
+    <Property name="Vibrato"><Enable /></Property>
+    <Property name="PalmMute"><Enable /></Property>
+    <Property name="LetRing"><Enable /></Property>
+    <Property name="Staccato"><Enable /></Property>
+    <Property name="Accentuated"><Enable /></Property>
+    <Property name="HeavyAccentuated"><Enable /></Property>
+    <Property name="Ghost"><Enable /></Property>
+    <Property name="Tapping"><Enable /></Property>
+    <Property name="Harmonic"><Enable /><Type>Pinch</Type></Property>
+    <Property name="Trill"><Enable /></Property>
+    <Property name="TremoloPicking"><Enable /></Property>
+  </Properties></Note></Notes>
+  <Rhythms><Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm></Rhythms>
+</GPIF>
+"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("Content/score.gpif", xml)
+    chart = chart_from_document(
+        parse_guitar_pro_document(buffer.getvalue(), "fx.gp"), source="guitar_pro"
+    )
+    assert len(chart["notes"]) == 1
+    assert set(chart["notes"][0]["effects"]) == {
+        "vibrato",
+        "palm_mute",
+        "let_ring",
+        "staccato",
+        "accent",
+        "heavy_accent",
+        "ghost",
+        "tapping",
+        "harmonic_pinch",
+        "trill",
+        "tremolo",
+    }

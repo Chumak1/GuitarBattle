@@ -57,6 +57,34 @@ namespace TabChart
         return TabTechnique::none;
     }
 
+    inline juce::uint32 effectsFromArray (const juce::var& value)
+    {
+        juce::uint32 flags = 0u;
+        const auto* items = value.getArray();
+        if (items == nullptr)
+            return flags;
+
+        for (const auto& item : *items)
+        {
+            const auto name = item.toString().trim().toLowerCase();
+            if (name == "vibrato") flags |= effectVibrato;
+            else if (name == "palm_mute") flags |= effectPalmMute;
+            else if (name == "let_ring") flags |= effectLetRing;
+            else if (name == "staccato") flags |= effectStaccato;
+            else if (name == "accent") flags |= effectAccent;
+            else if (name == "heavy_accent") flags |= effectHeavyAccent;
+            else if (name == "ghost") flags |= effectGhost;
+            else if (name == "harmonic_natural") flags |= effectHarmonicNatural;
+            else if (name == "harmonic_artificial") flags |= effectHarmonicArtificial;
+            else if (name == "harmonic_pinch") flags |= effectHarmonicPinch;
+            else if (name == "tapping") flags |= effectTapping;
+            else if (name == "trill") flags |= effectTrill;
+            else if (name == "tremolo") flags |= effectTremolo;
+            else if (name == "grace") flags |= effectGrace;
+        }
+        return flags;
+    }
+
     /** Short name of a low-E-first tuning, or "CUSTOM". */
     inline juce::String tuningName (const GuitarTuning::Tuning& tuning)
     {
@@ -133,6 +161,7 @@ namespace TabChart
         note.durationBeats = juce::jmax (0.01,
                                          static_cast<double> (object.getProperty ("duration_beats", 1.0)));
         note.technique = techniqueFromName (object.getProperty ("technique", juce::var()).toString());
+        note.effects = effectsFromArray (object.getProperty ("effects", juce::var()));
 
         const bool dead = static_cast<bool> (object.getProperty ("dead", false))
             || note.technique == TabTechnique::dead;

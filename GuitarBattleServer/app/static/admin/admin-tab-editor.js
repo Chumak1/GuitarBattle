@@ -49,6 +49,24 @@
     { value: 4, label: "1/1" },
   ];
 
+  //: Combined Guitar Pro effects the editor can toggle on a note.
+  const EFFECTS = [
+    { id: "vibrato", label: "~", title: "Vibrato" },
+    { id: "palm_mute", label: "P.M.", title: "Palm mute" },
+    { id: "let_ring", label: "L.R.", title: "Let ring" },
+    { id: "staccato", label: ".", title: "Staccato" },
+    { id: "accent", label: ">", title: "Accent" },
+    { id: "heavy_accent", label: ">>", title: "Heavy accent" },
+    { id: "ghost", label: "(g)", title: "Ghost note" },
+    { id: "harmonic_natural", label: "<>", title: "Natural harmonic" },
+    { id: "harmonic_artificial", label: "H<>", title: "Artificial harmonic" },
+    { id: "harmonic_pinch", label: "P.H.", title: "Pinch harmonic" },
+    { id: "tapping", label: "T", title: "Tapping" },
+    { id: "trill", label: "tr~~", title: "Trill" },
+    { id: "tremolo", label: "///", title: "Tremolo picking" },
+    { id: "grace", label: "gr", title: "Grace note" },
+  ];
+
   const STRING_NAMES = ["e", "B", "G", "D", "A", "E"];
 
   const state = {
@@ -195,6 +213,10 @@
                 <div class="btn-group btn-group-sm" role="group" id="tabEditorTechniques"></div>
               </div>
               <div class="tab-editor-group">
+                <span class="tab-editor-label">Эффекты</span>
+                <div class="btn-group btn-group-sm flex-wrap" role="group" id="tabEditorEffects"></div>
+              </div>
+              <div class="tab-editor-group">
                 <span class="tab-editor-label">Струна</span>
                 <select class="form-select form-select-sm tab-editor-string" id="tabEditorString" aria-label="Струна"></select>
               </div>
@@ -298,6 +320,7 @@
       fretDown: byId("tabEditorFretDown"),
       duration: byId("tabEditorDuration"),
       techniqueGroup: byId("tabEditorTechniques"),
+      effectsGroup: byId("tabEditorEffects"),
       string: byId("tabEditorString"),
       deleteButton: byId("tabEditorDelete"),
       stats: byId("tabEditorStats"),
@@ -332,6 +355,12 @@
       (technique) =>
         `<button type="button" class="btn btn-outline-light" data-technique="${technique.id}"
                  title="${escapeHtml(technique.title)}">${escapeHtml(technique.label)}</button>`
+    ).join("");
+
+    state.elements.effectsGroup.innerHTML = EFFECTS.map(
+      (effect) =>
+        `<button type="button" class="btn btn-outline-light" data-effect="${effect.id}"
+                 title="${escapeHtml(effect.title)}">${escapeHtml(effect.label)}</button>`
     ).join("");
 
     bindEvents();
@@ -378,6 +407,19 @@
       const button = event.target.closest("button[data-technique]");
       if (!button) return;
       applyTechnique(button.dataset.technique);
+    });
+    el.effectsGroup.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-effect]");
+      if (!button) return;
+      const note = selectedNote();
+      if (!note) return;
+      const effects = Array.isArray(note.effects) ? note.effects.slice() : [];
+      const index = effects.indexOf(button.dataset.effect);
+      if (index >= 0) effects.splice(index, 1);
+      else effects.push(button.dataset.effect);
+      note.effects = effects;
+      markDirty();
+      render();
     });
     el.deleteButton.addEventListener("click", () => deleteSelected());
     el.zoomIn.addEventListener("click", () => setZoom(1.2));
@@ -598,31 +640,58 @@
       const selected = note.id === state.selectedId;
       const isDead = note.dead || note.technique === "dead";
 
+      // Duration capsule: the head spans the written length, so the editor and
+      // the game show how long the note must be held. Short notes stay circles.
+      const capsuleWidth = Math.max(
+        NOTE_RADIUS * 2,
+        (Number(note.duration_beats) || 0) * pixelsPerBeat()
+      );
+      const bodyX = x - NOTE_RADIUS;
+
       if (selected) {
         parts.push(
-          `<circle cx="${x}" cy="${y}" r="${NOTE_RADIUS + 5}" fill="rgba(255,193,7,0.18)"
-                   stroke="rgba(255,193,7,0.85)" stroke-width="1.6"></circle>`
+          `<rect x="${bodyX - 3}" y="${y - NOTE_RADIUS - 3}" width="${capsuleWidth + 6}"
+                 height="${NOTE_RADIUS * 2 + 6}" rx="${NOTE_RADIUS + 3}"
+                 fill="rgba(255,193,7,0.18)" stroke="rgba(255,193,7,0.85)"
+                 stroke-width="1.6"></rect>`
         );
       }
       parts.push(
-        `<circle cx="${x}" cy="${y}" r="${NOTE_RADIUS}"
-                 fill="${isDead ? "#2a2f36" : "rgba(12,16,22,0.94)"}"
-                 stroke="${isDead ? DEAD_NOTE_GRAY : "rgba(255,255,255,0.42)"}"
-                 stroke-width="1"></circle>`
+        `<rect x="${bodyX}" y="${y - NOTE_RADIUS}" width="${capsuleWidth}"
+               height="${NOTE_RADIUS * 2}" rx="${NOTE_RADIUS}"
+               fill="${isDead ? "#2a2f36" : "rgba(12,16,22,0.94)"}"
+               stroke="${isDead ? DEAD_NOTE_GRAY : "rgba(255,255,255,0.42)"}"
+               stroke-width="1"></rect>`
       );
       const glyph = isDead ? "X" : String(note.fret);
       parts.push(
-        `<text x="${x}" y="${y + 4.2}" text-anchor="middle"
+        `<text x="${bodyX + NOTE_RADIUS}" y="${y + 4.2}" text-anchor="middle"
                fill="${isDead ? DEAD_NOTE_GRAY : "#ffffff"}"
                font-size="13" font-weight="600"
                font-family="inherit">${escapeHtml(glyph)}</text>`
       );
 
-      // Duration tail, so long notes are readable while editing.
-      if (note.duration_beats > 0.25) {
+      // Combined effects as compact Guitar Pro-style badges above the note.
+      const effectBadges = [];
+      const effects = Array.isArray(note.effects) ? note.effects : [];
+      if (effects.includes("vibrato")) effectBadges.push("~");
+      if (effects.includes("palm_mute")) effectBadges.push("P.M.");
+      if (effects.includes("let_ring")) effectBadges.push("let ring");
+      if (effects.includes("staccato")) effectBadges.push(".");
+      if (effects.includes("accent")) effectBadges.push(">");
+      if (effects.includes("heavy_accent")) effectBadges.push(">>");
+      if (effects.includes("ghost")) effectBadges.push("(ghost)");
+      if (effects.includes("harmonic_natural")) effectBadges.push("<>");
+      if (effects.includes("harmonic_artificial")) effectBadges.push("H<>");
+      if (effects.includes("harmonic_pinch")) effectBadges.push("P.H.");
+      if (effects.includes("tapping")) effectBadges.push("T");
+      if (effects.includes("trill")) effectBadges.push("tr~~");
+      if (effects.includes("tremolo")) effectBadges.push("///");
+      if (effects.includes("grace")) effectBadges.push("gr");
+      if (effectBadges.length) {
         parts.push(
-          `<line x1="${x + NOTE_RADIUS}" y1="${y + 1}" x2="${noteX(note.start_beat + note.duration_beats)}" y2="${y + 1}"
-                 stroke="rgba(255,255,255,0.25)" stroke-width="2"></line>`
+          `<text x="${bodyX}" y="${y - NOTE_RADIUS * 2.1}" fill="#ffc107"
+                 font-size="${NOTE_RADIUS * 0.62}" font-family="inherit">${escapeHtml(effectBadges.join("  "))}</text>`
         );
       }
 
@@ -781,6 +850,12 @@
     el.techniqueGroup.querySelectorAll("button[data-technique]").forEach((button) => {
       button.classList.toggle("active", button.dataset.technique === technique);
     });
+
+    const effects = note && Array.isArray(note.effects) ? note.effects : [];
+    el.effectsGroup.querySelectorAll("button[data-effect]").forEach((button) => {
+      button.classList.toggle("active", effects.includes(button.dataset.effect));
+      button.disabled = !note;
+    });
   }
 
   function nearestDuration(value) {
@@ -817,11 +892,17 @@
   function noteAt(x, y) {
     const notes = sortedNotes();
     let best = null;
-    let bestDistance = NOTE_RADIUS * 1.6;
+    let bestDistance = Infinity;
     for (const note of notes) {
       const nx = noteX(note.start_beat);
       const ny = stringY(Math.max(0, Math.min(5, note.string)));
-      const distance = Math.hypot(nx - x, ny - y);
+      const width = Math.max(NOTE_RADIUS * 2,
+        (Number(note.duration_beats) || 0) * pixelsPerBeat());
+      const insideBody = Math.abs(ny - y) <= NOTE_RADIUS
+        && x >= nx - NOTE_RADIUS
+        && x <= nx - NOTE_RADIUS + width;
+      if (!insideBody) continue;
+      const distance = Math.abs(nx - x);
       if (distance < bestDistance) {
         best = note;
         bestDistance = distance;
@@ -917,6 +998,7 @@
       duration_beats: 1,
       velocity: 90,
       technique: "none",
+      effects: [],
       slide_direction: null,
       slide_target_fret: null,
       bend_semitones: 0,

@@ -89,6 +89,11 @@ class GuitarProNote:
     raw_hammer_origin: bool = False
     raw_hammer_destination: bool = False
     raw_slides: list[str] = field(default_factory=list)
+    #: Additive combined effects (vibrato, palm mute, ...) from the file.
+    effects: list[str] = field(default_factory=list)
+    #: GPIF tie destination: merged into the previous note's duration by the
+    #: track reader instead of becoming a second note-on.
+    raw_tie: bool = False
 
 
 @dataclass
@@ -256,6 +261,21 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
                 duration_beats = duration_ticks / _GP5_QUARTER_TICKS
 
                 for note in getattr(beat, "notes", []) or []:
+                    # A tie continues the previous attack: merge it into that
+                    # note's duration instead of emitting a second note-on.
+                    if _legacy_note_type_name(note) == "tie":
+                        try:
+                            tied_midi = int(note.realValue)
+                            tied_string = int(note.string) - 1
+                        except Exception:
+                            continue
+                        for previous in reversed(document.notes[-8:]):
+                            if (previous.string == tied_string
+                                    and previous.midi_note == tied_midi):
+                                previous.duration_beats += duration_beats
+                                break
+                        continue
+
                     parsed = _legacy_note_to_model(note, start_beat, duration_beats)
                     if parsed is not None:
                         document.notes.append(parsed)
@@ -385,6 +405,43 @@ def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | N
                                     0.0, min(1.0, position / 12.0)
                                 )
                                 break
+
+    # Combined effects: a vibrato is one note with an effect, never several
+    # note-ons. Ties are merged by the caller into the base note's duration.
+    if effect is not None and not result.muted:
+        if getattr(effect, "vibrato", False):
+            result.effects.append("vibrato")
+        if getattr(effect, "palmMute", False):
+            result.effects.append("palm_mute")
+        if getattr(effect, "letRing", False):
+            result.effects.append("let_ring")
+        if getattr(effect, "staccato", False):
+            result.effects.append("staccato")
+        if getattr(effect, "accentuatedNote", False):
+            result.effects.append("accent")
+        if getattr(effect, "heavyAccentuatedNote", False):
+            result.effects.append("heavy_accent")
+        if getattr(effect, "ghostNote", False):
+            result.effects.append("ghost")
+
+        harmonic = getattr(effect, "harmonic", None)
+        if harmonic is not None:
+            kind = type(harmonic).__name__.lower()
+            if "pinch" in kind:
+                result.effects.append("harmonic_pinch")
+            elif "artificial" in kind or "tap" in kind:
+                result.effects.append("harmonic_artificial")
+            else:
+                result.effects.append("harmonic_natural")
+
+        if getattr(effect, "tremoloPicking", None) is not None:
+            result.effects.append("tremolo")
+        if getattr(effect, "trill", None) is not None:
+            result.effects.append("trill")
+        if getattr(effect, "grace", None) is not None:
+            result.effects.append("grace")
+
+    result.effects = sorted(set(result.effects))
     return result
 
 
@@ -851,8 +908,17 @@ class _GpifReader:
                         parsed = self._read_note(
                             note_node, cursor, duration, staff_tuning
                         )
-                        if parsed is not None:
-                            result.append(parsed)
+                        if parsed is None:
+                            continue
+                        if parsed.raw_tie:
+                            # A tie continues the previous attack: extend it.
+                            for previous in reversed(result[-8:]):
+                                if (previous.string == parsed.string
+                                        and previous.midi_note == parsed.midi_note):
+                                    previous.duration_beats += parsed.duration_beats
+                                    break
+                            continue
+                        result.append(parsed)
                     cursor += duration
         return result, tuning, capo
 
@@ -891,9 +957,11 @@ class _GpifReader:
         duration_beats: float,
         tuning: list[int],
     ) -> GuitarProNote | None:
-        if (note.find("Tie") is not None
-                and (note.find("Tie").get("destination") or "").lower() == "true"):
-            return None
+        tie_node = note.find("Tie")
+        tie_destination = bool(
+            tie_node is not None
+            and (tie_node.get("destination") or "").lower() == "true"
+        )
 
         properties: dict[str, ElementTree.Element] = {}
         for prop in note.findall("Properties/Property"):
@@ -922,6 +990,38 @@ class _GpifReader:
         )
         if muted:
             result.technique = "dead"
+        result.raw_tie = tie_destination
+
+        # Combined effects (GPIF properties with <Enable/>).
+        for property_name, effect_name in (
+            ("Vibrato", "vibrato"),
+            ("PalmMute", "palm_mute"),
+            ("LetRing", "let_ring"),
+            ("Staccato", "staccato"),
+            ("Accentuated", "accent"),
+            ("HeavyAccentuated", "heavy_accent"),
+            ("Ghost", "ghost"),
+            ("TremoloPicking", "tremolo"),
+            ("Trill", "trill"),
+            ("Grace", "grace"),
+            ("Tapping", "tapping"),
+            ("Tapped", "tapping"),
+            ("LeftHandTapped", "tapping"),
+        ):
+            if _property_enabled(properties.get(property_name)):
+                result.effects.append(effect_name)
+
+        harmonic = properties.get("Harmonic")
+        if harmonic is not None:
+            kind = (harmonic.findtext("Type") or "").strip().lower()
+            if "pinch" in kind:
+                result.effects.append("harmonic_pinch")
+            elif "artificial" in kind or "tap" in kind:
+                result.effects.append("harmonic_artificial")
+            else:
+                result.effects.append("harmonic_natural")
+
+        result.effects = sorted(set(result.effects))
 
         # H/P: GPIF (GP7/GP8) stores the two ends of the legato pair as
         # ``HopoOrigin`` / ``HopoDestination``; some GP6-era exporters use
@@ -1099,19 +1199,46 @@ def _build_midi(document: GuitarProDocument) -> bytes:
 
     for note in document.notes:
         start_tick = _tick(note.start_beat)
-        duration_ticks = max(1, _tick(note.duration_beats))
+        note_effects = set(note.effects or [])
+
+        # MIDI approximations of the chart effects: palm mute/ghost darken the
+        # attack, staccato halves the ring, harmonics sound an octave up.
+        # Vibrato/trill/tremolo/tapping/grace/let ring stay chart-only here.
+        velocity = 1 if note.muted else max(2, min(127, note.velocity or 90))
+        if not note.muted:
+            if "palm_mute" in note_effects:
+                velocity = max(2, int(round(velocity * 0.7)))
+            if "ghost" in note_effects:
+                velocity = max(2, int(round(velocity * 0.6)))
+            if "accent" in note_effects:
+                velocity = min(127, int(round(velocity * 1.1)))
+            if "heavy_accent" in note_effects:
+                velocity = min(127, int(round(velocity * 1.2)))
+
+        midi_pitch = note.midi_note
+        if not note.muted and note_effects & {
+            "harmonic_natural",
+            "harmonic_artificial",
+            "harmonic_pinch",
+        }:
+            midi_pitch = min(127, midi_pitch + 12)
+
+        ring_beats = note.duration_beats
+        if not note.muted and "staccato" in note_effects:
+            ring_beats = max(0.05, ring_beats * 0.5)
+
+        duration_ticks = max(1, _tick(ring_beats))
         end_tick = start_tick + duration_ticks
 
-        velocity = 1 if note.muted else max(2, min(127, note.velocity or 90))
         add_lead(
             note.start_beat,
             20,
-            mido.Message("note_on", channel=0, note=note.midi_note, velocity=velocity),
+            mido.Message("note_on", channel=0, note=midi_pitch, velocity=velocity),
         )
         add_lead(
-            note.start_beat + note.duration_beats,
+            note.start_beat + ring_beats,
             30,
-            mido.Message("note_off", channel=0, note=note.midi_note, velocity=0),
+            mido.Message("note_off", channel=0, note=midi_pitch, velocity=0),
         )
 
         if note.muted or (

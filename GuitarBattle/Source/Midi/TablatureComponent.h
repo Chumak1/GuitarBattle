@@ -41,6 +41,10 @@ public:
     */
     void setTimeSignature(int numerator, int denominator);
 
+    /** Guitar-Hero-style flash for a resolved hit. Callable from any thread:
+        the actual UI work is posted to the message thread by MainComponent. */
+    void flashNote(int noteIndex);
+
     void setBpm(double newBpm);
 
     void paint(juce::Graphics& g) override;
@@ -118,7 +122,9 @@ private:
         const TabNote& note,
         float x,
         float y,
-        float noteRadius);
+        float noteRadius,
+        int noteIndex,
+        double nowMs);
 
     /** Slide glyph (docs/TAB_NOTATION.md): a diagonal line to the destination
         note head, or the short variant when the slide has no destination. */
@@ -145,6 +151,15 @@ private:
         float playheadX);
 
     void timerCallback() override;
+
+    //: Recent hits, keyed by chart note index. UI thread only.
+    struct HitFlash
+    {
+        int noteIndex = -1;
+        double startMs = 0.0;
+    };
+    std::vector<HitFlash> hitFlashes;
+    float flashIntensityFor(int noteIndex, double nowMs) const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(
         TablatureComponent)

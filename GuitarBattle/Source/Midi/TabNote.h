@@ -16,6 +16,25 @@ enum class TabTechnique
     dead
 };
 
+/** Combined Guitar Pro effects on one note (docs/TAB_NOTATION.md). */
+enum TabEffect : juce::uint32
+{
+    effectVibrato = 1u << 0,
+    effectPalmMute = 1u << 1,
+    effectLetRing = 1u << 2,
+    effectStaccato = 1u << 3,
+    effectAccent = 1u << 4,
+    effectHeavyAccent = 1u << 5,
+    effectGhost = 1u << 6,
+    effectHarmonicNatural = 1u << 7,
+    effectHarmonicArtificial = 1u << 8,
+    effectHarmonicPinch = 1u << 9,
+    effectTapping = 1u << 10,
+    effectTrill = 1u << 11,
+    effectTremolo = 1u << 12,
+    effectGrace = 1u << 13
+};
+
 struct TabNote
 {
     int midiNote = 0;
@@ -46,6 +65,15 @@ struct TabNote
     int slideTargetFret = -1;
     int slideTargetMidi = -1;
     bool slideUp = true;
+
+    //: Combined effects (vibrato, palm mute, harmonics, ...). A vibrato is one
+    //: note with this flag, never several attacks.
+    juce::uint32 effects = 0u;
+
+    bool hasEffect(TabEffect effectFlag) const noexcept
+    {
+        return (effects & static_cast<juce::uint32> (effectFlag)) != 0u;
+    }
 
     // Suggested fretting-hand finger: 0=open string, 1=index, 2=middle, 3=ring, 4=pinky.
     int finger = 0;

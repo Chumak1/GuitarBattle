@@ -79,3 +79,50 @@ editor show it. Only the scoring/target layer ignores it.
 Palm mute (`P.M.` + dashed line), vibrato (`~`), harmonics, tapping, trills,
 tremolo picking, ghost notes. The data model should leave room for them, but
 the first editor/rendering pass implements only H/P, slide and dead note.
+
+## Combined effects (first pass)
+
+A chart note now carries `effects: string[]` in addition to `technique`. All
+renderers draw the same compact badges above the note (the game tablature and
+the admin editor use identical mnemonics):
+
+| `effects` entry | Badge | Meaning |
+|---|---|---|
+| `vibrato` | `~` | vibrato on one note (never several attacks) |
+| `palm_mute` | `P.M.` | palm mute |
+| `let_ring` | `let ring` | let ring |
+| `staccato` | `.` | staccato |
+| `accent` | `>` | accent |
+| `heavy_accent` | `>>` | heavy accent |
+| `ghost` | `(ghost)` | ghost note |
+| `harmonic_natural` | `<>` | natural harmonic |
+| `harmonic_artificial` | `H<>` | artificial harmonic |
+| `harmonic_pinch` | `P.H.` | pinch harmonic |
+| `tapping` | `T` | tapping |
+| `trill` | `tr~~` | trill |
+| `tremolo` | `///` | tremolo picking |
+| `grace` | `gr` | grace note |
+
+Ties are merged into the base note's duration (one attack, longer capsule), so
+a tied/vibrato note is never emitted as several notes.
+
+## Note shape: duration capsule
+
+The note head is a rounded rectangle (capsule) whose width is
+`max(note diameter, duration_beats ? pixelsPerBeat)`. The fret digit sits at the
+onset (left end), so the visual length is the written duration. Short notes stay
+circular. A resolved hit flashes the capsule white/gold for ~320 ms (game).
+
+MIDI rendering approximates effects where cheap: palm mute/ghost lower the
+velocity, staccato halves the ring, harmonics sound an octave up. Vibrato,
+trill, tremolo, tapping, grace and let ring are chart-only for now.
+## Bend/slide timing (client)
+
+The bend/slide target window follows the chart, not a fixed 0.9 s:
+`deadline = reach_beats × 60 / bpm + 0.25 s`, clamped to 0.25–4 s; a pre-bend is
+judged at the attack and an open-ended slide keeps a 0.35 s window. The reach
+point is drawn as a small gold tick on the duration capsule (ramp, then hold).
+
+Sustain (how long the final pitch is held) is **not** implemented yet: the
+scoring formula still uses pitch × timing. Planned: pitch 50 % / attack 30 % /
+sustain 20 %, with the bent destination used for the hold segment.

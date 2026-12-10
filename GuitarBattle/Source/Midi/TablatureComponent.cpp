@@ -36,6 +36,7 @@ TablatureComponent::TablatureComponent()
 void TablatureComponent::setNotes(const std::vector<TabNote>& newNotes)
 {
     notes = newNotes;
+    hitFlashes.clear();
     // Notes are addressed by start beat in paint(); sorting once keeps the
     // per-frame work proportional to the visible window instead of the whole
     // song, which matters for dense MIDI.
@@ -52,6 +53,48 @@ void TablatureComponent::setChartLength(double beats)
 {
     chartLengthBeats = juce::jmax(0.0, beats);
     recomputeTotalBeats();
+}
+
+void TablatureComponent::flashNote(int noteIndex)
+{
+    if (noteIndex < 0)
+        return;
+
+    constexpr double flashDurationMs = 320.0;
+    const double now = juce::Time::getMillisecondCounterHiRes();
+
+    // Keep the list tiny: a chord adds a few entries, fast charts churn them.
+    hitFlashes.erase(
+        std::remove_if(hitFlashes.begin(), hitFlashes.end(),
+                       [now, flashDurationMs](const HitFlash& flash)
+                       {
+                           return now - flash.startMs > flashDurationMs;
+                       }),
+        hitFlashes.end());
+
+    if (hitFlashes.size() >= 16)
+        hitFlashes.erase(hitFlashes.begin());
+
+    hitFlashes.push_back({ noteIndex, now });
+    repaint();
+}
+
+float TablatureComponent::flashIntensityFor(int noteIndex, double nowMs) const
+{
+    constexpr double flashDurationMs = 320.0;
+    float intensity = 0.0f;
+
+    for (const auto& flash : hitFlashes)
+    {
+        if (flash.noteIndex != noteIndex)
+            continue;
+
+        const double age = (nowMs - flash.startMs) / flashDurationMs;
+        if (age >= 0.0 && age < 1.0)
+            intensity = juce::jmax(intensity, static_cast<float>(1.0 - age));
+    }
+
+    return intensity;
 }
 
 void TablatureComponent::recomputeTotalBeats()
@@ -336,7 +379,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                   const TabNote& note,
                                   float x,
                                   float y,
-                                  float noteRadius)
+                                  float noteRadius,
+                                  int noteIndex,
+                                  double nowMs)
 {
     // Every dead note is gray: the circle, its ring and the X itself use the
     // same neutral tone, so an X never reads as a coloured, scorable note.
@@ -352,27 +397,49 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && distance > -juce::jmax(0.20, note.durationBeats);
     const bool isPast = distance <= -juce::jmax(0.20, note.durationBeats);
 
-    if (isCurrent)
+    // Duration capsule: the note head spans its written length, so the player
+    // sees how long the note must be held. Short notes stay a circle.
+    const float capsuleLength = juce::jmax(
+        noteRadius * 2.0f,
+        static_cast<float>(juce::jmax(0.0, note.durationBeats) * pixelsPerBeat));
+    const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
+                                      capsuleLength, noteRadius * 2.0f);
+
+    // Guitar-Hero-style flash for a resolved hit (bright white/gold).
+    const float flash = flashIntensityFor(noteIndex, nowMs);
+    if (flash > 0.001f)
     {
-        g.setColour(colour.withAlpha(0.22f));
-        g.fillEllipse(x - noteRadius - 5.0f, y - noteRadius - 5.0f,
-                      (noteRadius + 5.0f) * 2.0f, (noteRadius + 5.0f) * 2.0f);
+        const auto glow = body.expanded(noteRadius * (0.25f + 0.35f * flash));
+        g.setColour(UiColors::accent.withAlpha(0.35f * flash));
+        g.fillRoundedRectangle(glow, noteRadius * 1.2f);
     }
 
-    g.setColour(isPast ? colour.withAlpha(0.25f) : colour);
-    g.fillEllipse(x - noteRadius, y - noteRadius,
-                  noteRadius * 2.0f, noteRadius * 2.0f);
+    if (isCurrent && flash <= 0.001f)
+    {
+        g.setColour(colour.withAlpha(0.22f));
+        g.fillRoundedRectangle(body.expanded(5.0f), noteRadius + 5.0f);
+    }
+
+    const auto fill = flash > 0.001f
+        ? colour.interpolatedWith(juce::Colours::white, 0.75f * flash)
+        : (isPast ? colour.withAlpha(0.25f) : colour);
+
+    g.setColour(fill);
+    g.fillRoundedRectangle(body, noteRadius);
 
     // A dead note gets a dark neutral disc instead of the finger-coloured one:
     // the gray X on top stays readable at every radius.
     if (note.isMuted)
     {
         g.setColour(UiColors::surface2);
-        g.fillEllipse(x - noteRadius, y - noteRadius,
-                      noteRadius * 2.0f, noteRadius * 2.0f);
+        g.fillRoundedRectangle(body, noteRadius);
         g.setColour(UiColors::muted.withAlpha(0.9f));
-        g.drawEllipse(x - noteRadius, y - noteRadius,
-                      noteRadius * 2.0f, noteRadius * 2.0f, 1.2f);
+        g.drawRoundedRectangle(body, noteRadius, 1.2f);
+    }
+    else if (flash > 0.001f)
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.9f * flash));
+        g.drawRoundedRectangle(body, noteRadius, 1.6f);
     }
 
     // The gold ring marks the note currently approaching or sitting under the
@@ -380,9 +447,20 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     if (distance <= 0.10 && distance >= -0.35)
     {
         g.setColour(UiColors::accent);
-        g.drawEllipse(x - noteRadius - 3.0f, y - noteRadius - 3.0f,
-                      (noteRadius + 3.0f) * 2.0f,
-                      (noteRadius + 3.0f) * 2.0f, 2.0f);
+        g.drawRoundedRectangle(body.expanded(3.0f), noteRadius + 3.0f, 2.0f);
+    }
+
+    // Bend/slide reach: a tick where the ramp arrives, so a long bend reads as
+    // "ramp then hold" on the duration capsule.
+    if ((note.hasBend() || note.isSlide()) && note.bendReachBeats > 0.01
+        && ! note.isMuted)
+    {
+        const float tickX = x + static_cast<float>(note.bendReachBeats * pixelsPerBeat);
+        if (tickX > body.getX() + 2.0f && tickX < body.getRight() - 1.0f)
+        {
+            g.setColour(UiColors::accent.withAlpha(isPast ? 0.35f : 0.9f));
+            g.fillRect(tickX, y - noteRadius * 0.8f, 1.5f, noteRadius * 1.6f);
+        }
     }
 
     // The fret digit is pre-rendered once per radius: laying out text for every
@@ -425,6 +503,41 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     g.drawImageAt(glyph,
                   juce::roundToInt(x - noteRadius),
                   juce::roundToInt(y - noteRadius));
+
+    // Combined effects: compact Guitar Pro-style badges above the note. The
+    // primary H/P letter stays closest to the head; effects sit on the line
+    // above so a note can show several at once.
+    {
+        juce::String badges;
+
+        if (note.hasEffect(effectVibrato))         badges << "~  ";
+        if (note.hasEffect(effectPalmMute))        badges << "P.M.  ";
+        if (note.hasEffect(effectLetRing))         badges << "let ring  ";
+        if (note.hasEffect(effectStaccato))        badges << ".  ";
+        if (note.hasEffect(effectAccent))          badges << ">  ";
+        if (note.hasEffect(effectHeavyAccent))     badges << ">>  ";
+        if (note.hasEffect(effectGhost))           badges << "(ghost)  ";
+        if (note.hasEffect(effectHarmonicNatural)) badges << "<>  ";
+        if (note.hasEffect(effectHarmonicArtificial)) badges << "H<>  ";
+        if (note.hasEffect(effectHarmonicPinch))   badges << "P.H.  ";
+        if (note.hasEffect(effectTapping))         badges << "T  ";
+        if (note.hasEffect(effectTrill))           badges << "tr~~  ";
+        if (note.hasEffect(effectTremolo))         badges << "///  ";
+        if (note.hasEffect(effectGrace))           badges << "gr  ";
+
+        if (badges.isNotEmpty())
+        {
+            g.setColour(isPast ? UiColors::muted.withAlpha(0.45f)
+                               : UiColors::accent.withAlpha(0.95f));
+            g.setFont(GameUi::heading(juce::jmax(7.0f, noteRadius * 0.62f)));
+            g.drawText(badges.trimEnd(),
+                       juce::Rectangle<float>(x - noteRadius * 2.0f,
+                                              y - noteRadius * 2.55f,
+                                              juce::jmax(120.0f, capsuleLength),
+                                              noteRadius),
+                       juce::Justification::centredLeft, false);
+        }
+    }
 
     // H / P above the target note only (docs/TAB_NOTATION.md): about 0.65x the
     // fret digit height, baseline 1.15x the note radius above the string line.
@@ -480,18 +593,6 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.drawText(interval,
                    juce::Rectangle<float>(x + 5.0f, toY - 5.0f, 34.0f, 12.0f),
                    juce::Justification::centredLeft, false);
-    }
-
-    if (note.durationBeats > 0.25)
-    {
-        const float durationWidth = static_cast<float>(note.durationBeats * pixelsPerBeat);
-
-        if (durationWidth > 18.0f)
-        {
-            g.setColour(colour.withAlpha(isPast ? 0.16f : 0.40f));
-            g.fillRect(x + noteRadius - 2.0f, y - 1.0f,
-                       juce::jmin(durationWidth - noteRadius, 180.0f), 2.0f);
-        }
     }
 }
 
@@ -552,6 +653,7 @@ void TablatureComponent::drawSlide(
 void TablatureComponent::paint(juce::Graphics& g)
 {
     const auto paintStartMs = juce::Time::getMillisecondCounterHiRes();
+    const double nowMs = paintStartMs;
 
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
@@ -732,7 +834,8 @@ void TablatureComponent::paint(juce::Graphics& g)
             const int displayRow = stringCount - 1
                 - juce::jlimit(0, stringCount - 1, it->stringIndex);
             const float y = layoutFirstStringY + displayRow * layoutStringSpacing;
-            drawNote(g, *it, x, y, noteRadius);
+            drawNote(g, *it, x, y, noteRadius,
+                     static_cast<int>(std::distance(notes.begin(), it)), nowMs);
 
             // Slide: the line connects the two note heads only when the chart
             // stores a destination fret and the next note on the same string is
@@ -868,6 +971,21 @@ void TablatureComponent::paint(juce::Graphics& g)
 
 void TablatureComponent::timerCallback()
 {
+    // Hit flashes fade over ~320 ms even when the playhead is stopped (a miss
+    // never adds one). Without active flashes nothing extra is repainted.
+    if (! hitFlashes.empty())
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        hitFlashes.erase(
+            std::remove_if(hitFlashes.begin(), hitFlashes.end(),
+                           [now](const HitFlash& flash)
+                           {
+                               return now - flash.startMs > 320.0;
+                           }),
+            hitFlashes.end());
+        repaint();
+    }
+
     if (!playheadRunning)
         return;
 

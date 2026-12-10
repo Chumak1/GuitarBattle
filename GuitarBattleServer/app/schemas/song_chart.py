@@ -38,6 +38,24 @@ MAX_FRET = 36
 MAX_NOTES = 20000
 #: ``docs/SONG_CHART.md`` techniques. ``dead`` is mirrored by ``dead = true``.
 CHART_TECHNIQUES = ("none", "hammer_on", "pull_off", "slide", "dead")
+#: Additive per-note effects (Guitar Pro notation). A note may combine several;
+#: the primary ``technique`` stays independent (H/P, slide, dead).
+CHART_EFFECTS = (
+    "vibrato",
+    "palm_mute",
+    "let_ring",
+    "staccato",
+    "accent",
+    "heavy_accent",
+    "ghost",
+    "harmonic_natural",
+    "harmonic_artificial",
+    "harmonic_pinch",
+    "tapping",
+    "trill",
+    "tremolo",
+    "grace",
+)
 #: Default tuning of an empty chart, high E first (the chart string order).
 DEFAULT_TUNING: tuple[int, ...] = (64, 59, 55, 50, 45, 40)
 
@@ -82,11 +100,28 @@ class ChartNote(BaseModel):
     duration_beats: float = Field(gt=0.0, le=64.0)
     velocity: int = Field(default=90, ge=1, le=127)
     technique: Literal["none", "hammer_on", "pull_off", "slide", "dead"] = "none"
+    #: Additive combined effects (vibrato, palm mute, ...). Ordered as stored;
+    #: the renderers draw every entry, the primary technique stays separate.
+    effects: list[str] = Field(default_factory=list)
     slide_direction: Literal["up", "down"] | None = None
     slide_target_fret: int | None = Field(default=None, ge=0, le=MAX_FRET)
     bend_semitones: float = Field(default=0.0, ge=0.0, le=12.0)
     bend_reach_beats: float = Field(default=0.0, ge=0.0, le=8.0)
     dead: bool = False
+
+    @field_validator("effects")
+    @classmethod
+    def validate_effects(cls, value: list[str]) -> list[str]:
+        result: list[str] = []
+        for item in value:
+            name = str(item).strip().lower()
+            if name not in CHART_EFFECTS:
+                raise ValueError(
+                    f"Unknown effect {name!r}; expected one of {', '.join(CHART_EFFECTS)}"
+                )
+            if name not in result:
+                result.append(name)
+        return result
 
     @model_validator(mode="after")
     def normalise_technique(self) -> "ChartNote":

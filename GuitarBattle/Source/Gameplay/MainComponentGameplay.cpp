@@ -1547,6 +1547,17 @@ void MainComponent::saveBestScoreForSelectedSong(int score)
     updateSongBestScoreLabels();
 }
 
+void MainComponent::flashTabNote(int noteIndex)
+{
+    juce::Component::SafePointer<TablatureComponent> safeTab(&tablatureComponent);
+
+    juce::MessageManager::callAsync([safeTab, noteIndex]()
+    {
+        if (auto* tab = safeTab.getComponent())
+            tab->flashNote(noteIndex);
+    });
+}
+
 void MainComponent::setTargetFromMidiIndex(
     int index)
 {

@@ -67,6 +67,30 @@ def _build_gp5(*, tempo: int = 120, notes=(), tuning=None, capo: int = 0) -> byt
             )
         note.effect.hammer = bool(effects.get("hammer", False))
         note.effect.slides = list(effects.get("slides", ()))
+        if effects.get("vibrato"):
+            note.effect.vibrato = True
+        if effects.get("palm_mute"):
+            note.effect.palmMute = True
+        if effects.get("let_ring"):
+            note.effect.letRing = True
+        if effects.get("staccato"):
+            note.effect.staccato = True
+        if effects.get("accent"):
+            note.effect.accentuatedNote = True
+        if effects.get("heavy_accent"):
+            note.effect.heavyAccentuatedNote = True
+        if effects.get("ghost"):
+            note.effect.ghostNote = True
+        if effects.get("harmonic"):
+            note.effect.harmonic = guitarpro.NaturalHarmonic()
+        if effects.get("tremolo"):
+            note.effect.tremoloPicking = guitarpro.TremoloPickingEffect(
+                duration=guitarpro.Duration(guitarpro.Duration.sixteenth)
+            )
+        if effects.get("trill"):
+            note.effect.trill = guitarpro.TrillEffect(
+                fret=7, duration=guitarpro.Duration(guitarpro.Duration.sixteenth)
+            )
         beat.notes.append(note)
 
     buffer = io.BytesIO()

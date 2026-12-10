@@ -1728,6 +1728,10 @@ private:
 
     void advanceTarget();
 
+    /** Posts a hit flash for a chart note to the message thread. Called from
+        the analysis thread after a hit is resolved (never from the callback). */
+    void flashTabNote(int noteIndex);
+
     //==========================================================================
     // Practice mode
     //
