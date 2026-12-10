@@ -2542,13 +2542,11 @@ void MainComponent::resized()
     distortionToneSlider.setVisible(false);
     distortionDriveLabel.setVisible(false);
     distortionToneLabel.setVisible(false);
-    // Practice runs and the pause card keep the tempo selector usable: the
-    // player may change the tempo of the next segment without leaving the game.
-    // A duel is locked to 100% (applyTempoPercent enforces it), so the buttons
-    // stay hidden there and the normal gameplay layout is unchanged.
-    const bool practiceTempoControls = showGame
-        && (practiceActive.load(std::memory_order_relaxed)
-            || gameState == GameState::Paused);
+    // Every solo run (practice or a normal play) keeps the tempo selector and
+    // the metronome reachable while the song is running, including on the
+    // pause card. A duel is locked to 100% (applyTempoPercent enforces it), so
+    // its controls stay hidden and the duel layout is unchanged.
+    const bool practiceTempoControls = showGame && ! isDuelStageActive();
     const bool tempoControlsVisible = songsSection || practiceTempoControls;
     speed50Button.setVisible(tempoControlsVisible);
     speed75Button.setVisible(tempoControlsVisible);
@@ -3253,40 +3251,78 @@ void MainComponent::resized()
 
         if (practiceTempoControls)
         {
-            // Compact tempo group in the mixer card header, between the
-            // "MIXER" eyebrow and the "N CHANNELS" pill. 20 px high, 6 px
-            // gap: it never covers the HUD, the tablature or the channel row,
-            // so the mixer layout itself is untouched. Practice only — a duel
-            // is locked to 100%.
-            constexpr int tempoButtonW = 54;
-            constexpr int tempoButtonH = 20;
-            constexpr int tempoGap = 6;
-            const int headerY = studioY + 8;
-            const int groupW = tempoButtonW * 4 + tempoGap * 3;
-            const int headerLeft = mixerX + 22 + 190;
-            const int headerRight = mixerX + mixerW - 132;
-            const int groupX = juce::jlimit(
-                headerLeft,
-                juce::jmax(headerLeft, headerRight - groupW),
-                (headerLeft + headerRight - groupW) / 2);
+            // Solo toolbar: tempo selector plus the metronome channel live in
+            // the top bar, left of the action buttons. The tablature card and
+            // the pause overlay can never cover them there, so the tempo and
+            // the click can be changed while the song is running. A narrow
+            // window falls back to the mixer card header.
+            constexpr int tempoButtonW = 46;
+            constexpr int tempoGap = 4;
+            constexpr int metroW = 92;
+            constexpr int sliderW = 76;
+            constexpr int toolbarH = 30;
+            constexpr int toolbarW = tempoButtonW * 4 + tempoGap * 3 + 10
+                + metroW + 6 + sliderW;
 
-            constexpr int labelW = 50;
-            if (groupX - headerLeft >= labelW + 6)
-                tempoLabel.setBounds(groupX - labelW - 6, headerY + 3, labelW, 14);
-            else
+            const int actionsLeft = width - 24 - actionsW;
+            const int toolbarX = actionsLeft - 14 - toolbarW;
+            const int toolbarY = 26;
+            const bool topBarFits = toolbarX >= 210 + 120;
+
+            if (topBarFits)
+            {
+                int x = toolbarX;
+
+                for (auto* button : { &speed50Button, &speed75Button,
+                                      &speed100Button, &speed120Button })
+                {
+                    button->setBounds(x, toolbarY, tempoButtonW, toolbarH);
+                    x += tempoButtonW + tempoGap;
+                }
+
+                x += 10;
+                metronomeMixerButton.setBounds(x, toolbarY, metroW, toolbarH);
+                x += metroW + 6;
+                metronomeMixerVolumeSlider.setBounds(x, toolbarY, sliderW, toolbarH);
+
                 tempoLabel.setBounds({});
+                // The song title keeps whatever room is left of the toolbar.
+                gameSongTitleLabel.setBounds(
+                    210, 40,
+                    juce::jmax(120, toolbarX - 12 - 210), 26);
+            }
+            else
+            {
+                // Compact tempo group in the mixer card header, between the
+                // "MIXER" eyebrow and the "N CHANNELS" pill.
+                constexpr int tempoButtonH = 20;
+                constexpr int tempoHeaderGap = 6;
+                const int headerY = studioY + 8;
+                const int groupW = tempoButtonW * 4 + tempoHeaderGap * 3;
+                const int headerLeft = mixerX + 22 + 190;
+                const int headerRight = mixerX + mixerW - 132;
+                const int groupX = juce::jlimit(
+                    headerLeft,
+                    juce::jmax(headerLeft, headerRight - groupW),
+                    (headerLeft + headerRight - groupW) / 2);
 
-            speed50Button.setBounds(groupX, headerY, tempoButtonW, tempoButtonH);
-            speed75Button.setBounds(groupX + (tempoButtonW + tempoGap), headerY,
-                                    tempoButtonW, tempoButtonH);
-            speed100Button.setBounds(groupX + (tempoButtonW + tempoGap) * 2, headerY,
-                                     tempoButtonW, tempoButtonH);
-            speed120Button.setBounds(groupX + (tempoButtonW + tempoGap) * 3, headerY,
-                                     tempoButtonW, tempoButtonH);
+                constexpr int labelW = 50;
+                if (groupX - headerLeft >= labelW + 6)
+                    tempoLabel.setBounds(groupX - labelW - 6, headerY + 3, labelW, 14);
+                else
+                    tempoLabel.setBounds({});
 
-            // The mixer card is painted by the modal overlay while paused or
-            // held in practice; the tempo and metronome controls must stay
-            // clickable through it.
+                speed50Button.setBounds(groupX, headerY, tempoButtonW, tempoButtonH);
+                speed75Button.setBounds(groupX + (tempoButtonW + tempoHeaderGap),
+                                        headerY, tempoButtonW, tempoButtonH);
+                speed100Button.setBounds(groupX + (tempoButtonW + tempoHeaderGap) * 2,
+                                         headerY, tempoButtonW, tempoButtonH);
+                speed120Button.setBounds(groupX + (tempoButtonW + tempoHeaderGap) * 3,
+                                         headerY, tempoButtonW, tempoButtonH);
+            }
+
+            // The mixer card and the pause dim are painted by the modal
+            // overlay on top of the controls; keep them above it.
             for (auto* button : { &speed50Button, &speed75Button,
                                   &speed100Button, &speed120Button })
                 button->toFront(false);

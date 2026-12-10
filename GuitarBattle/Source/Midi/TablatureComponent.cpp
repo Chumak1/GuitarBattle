@@ -625,6 +625,51 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                juce::AffineTransform::translation(x - noteRadius,
                                                   y - noteRadius));
 
+    // Vibrato as a wave inside the note body. It spans the whole duration
+    // capsule, so a long vibrato is drawn long and an 8th keeps a short wave;
+    // the fret digit stays at the attack and is never covered.
+    if (note.hasEffect(effectVibrato) && ! note.isMuted)
+    {
+        const float left = body.getX() + 3.5f;
+        const float right = body.getRight() - 3.5f;
+        const float waveWidth = right - left;
+
+        if (waveWidth > 3.0f)
+        {
+            const float amplitude = juce::jmax(1.2f, noteRadius * 0.15f);
+            // Below the digit (which is centred in the head) and inside the
+            // lower edge of the capsule.
+            const float waveY = y + noteRadius * 0.68f;
+            const int periods = juce::jlimit(
+                2, 12, juce::roundToInt(waveWidth / (noteRadius * 0.9f)));
+            const int steps = periods * 8;
+
+            juce::Path wave;
+            wave.preallocateSpace(steps + 2);
+
+            for (int step = 0; step <= steps; ++step)
+            {
+                const float t = static_cast<float>(step)
+                    / static_cast<float>(steps);
+                const float px = left + waveWidth * t;
+                const float py = waveY
+                    + std::sin(t * juce::MathConstants<float>::twoPi
+                               * static_cast<float>(periods)) * amplitude;
+
+                if (step == 0)
+                    wave.startNewSubPath(px, py);
+                else
+                    wave.lineTo(px, py);
+            }
+
+            g.setColour(UiColors::background.withAlpha(
+                (holding || flash > 0.001f) ? 0.90f : 0.78f));
+            g.strokePath(wave, juce::PathStrokeType(
+                1.3f, juce::PathStrokeType::curved,
+                juce::PathStrokeType::rounded));
+        }
+    }
+
     // Effects exactly as the admin editor draws them: one row per Guitar Pro
     // position, several labels in a row side by side and centred on the note,
     // gold with a dark halo so a label stays readable over the string lines.
@@ -636,7 +681,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
             rows[row].add(text);
         };
 
-        if (note.hasEffect(effectVibrato))            add(0, "~");
+        // Vibrato is not a text badge: it is drawn as a wave inside the note
+        // body, stretched over the written duration, so the player sees how
+        // long the vibrato has to be held.
         if (note.hasEffect(effectAccent))             add(0, ">");
         if (note.hasEffect(effectHeavyAccent))        add(0, ">>");
         if (note.hasEffect(effectTapping))            add(0, "T");
@@ -797,17 +844,29 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                          x, toY);
         g.fillPath(head);
 
+        // Guitar Pro names a bend in quarter tones and keeps the fraction:
+        // 1/4, 1/2, 3/4, 1, 1 1/4, 1 1/2, ... A GP half-step bend is "1/2",
+        // not "1"; the old code printed the semitone count itself.
         juce::String interval;
-        const double semitones = note.bendSemitones;
+        const int quarterTones = juce::jmax(
+            1, juce::roundToInt(std::abs(note.bendSemitones) * 2.0));
+        const int wholeSteps = quarterTones / 4;
+        const int fraction = quarterTones % 4;
 
-        if (semitones < 1.0)
-            interval = "1/2";
-        else if (semitones < 1.5)
-            interval = "1";
-        else if (semitones < 2.0)
-            interval = "1 1/2";
+        if (fraction == 0)
+        {
+            interval = juce::String(wholeSteps);
+        }
         else
-            interval = juce::String(juce::roundToInt(semitones));
+        {
+            const char* suffix = fraction == 1 ? "1/4"
+                               : fraction == 2 ? "1/2"
+                                               : "3/4";
+
+            interval = wholeSteps > 0
+                ? juce::String(wholeSteps) + " " + suffix
+                : juce::String(suffix);
+        }
 
         g.setFont(GameUi::heading(juce::jmax(9.0f, noteRadius * 0.85f)));
         g.drawText(interval,
