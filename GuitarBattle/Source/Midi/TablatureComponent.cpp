@@ -264,7 +264,9 @@ juce::Colour TablatureComponent::getFingerColour(int finger)
     {
     case 1: return UiColors::info;   // index
     case 2: return UiColors::green;  // middle
-    case 3: return UiColors::accent; // ring
+    // Orange, not the yellow-gold accent: the hit state is gold, so the ring
+    // finger must not read as an already struck note.
+    case 3: return juce::Colour (0xFFFF8A3C); // ring
     case 4: return UiColors::red;    // pinky
     default: return UiColors::muted; // open string
     }
@@ -484,8 +486,25 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && targetStartBeat >= 0.0
         && std::abs(note.startBeat - targetStartBeat) < 1.0e-4;
 
-    juce::Path bodyPath;
-    bodyPath.addRoundedRectangle(body, noteRadius);
+    // Note heads use the same 3D language as the gold buttons: a darker base
+    // lip under the head, a vertical gradient body and a glossy cap. The digit
+    // is drawn on top of it and stays black.
+    const float lipHeight = juce::jlimit(2.0f, 4.5f, noteRadius * 0.34f);
+    const auto headBody = body.withTrimmedBottom(lipHeight);
+
+    juce::Path headPath;
+    headPath.addRoundedRectangle(headBody, noteRadius);
+
+    auto base = note.isMuted ? UiColors::surface2
+                             : (isPast ? colour.withMultipliedSaturation(0.45f)
+                                       : colour);
+    const auto paleGold = UiColors::accent.interpolatedWith(
+        juce::Colours::white, 0.55f);
+
+    if (wasHit && ! note.isMuted)
+        base = attackBurst ? UiColors::accentStrong : paleGold;
+
+    const auto lipColour = base.darker(0.60f);
 
     // Gold glow: strong on the hit, softer while the note is being held, and
     // only the brand ring before it. Everything stays in the gold family.
@@ -499,27 +518,67 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
         juce::DropShadow glow(glowColour.withAlpha(glowAlpha),
                               glowRadius, { 0, 0 });
-        glow.drawForPath(g, bodyPath);
+        glow.drawForPath(g, headPath);
     }
 
-    // Idle notes keep the finger colour. A hit note is solid gold at the
-    // attack and pale gold afterwards, and it keeps that pale gold until it
-    // scrolls off the screen, so the result of the hold is always readable.
-    auto fill = isPast ? colour.withMultipliedSaturation(0.45f) : colour;
-
-    const auto paleGold = UiColors::accent.interpolatedWith(
-        juce::Colours::white, 0.55f);
-
-    if (wasHit)
-    {
-        fill = attackBurst
-            ? UiColors::accentStrong.interpolatedWith(
-                  juce::Colours::white, 0.25f * flash)
-            : paleGold;
-    }
-
-    g.setColour(fill);
+    // Depth: the lip stays visible at the bottom of the head.
+    g.setColour(lipColour);
     g.fillRoundedRectangle(body, noteRadius);
+
+    juce::ColourGradient gradient(
+        note.isMuted ? base.brighter(0.16f) : base.brighter(0.18f),
+        headBody.getX(), headBody.getY(),
+        note.isMuted ? base : base.darker(0.10f),
+        headBody.getX(), headBody.getBottom(), false);
+    g.setGradientFill(gradient);
+    g.fillRoundedRectangle(headBody, noteRadius);
+
+    // Glossy cap, top highlight and the hit animation. The sweep runs while
+    // the note is struck or held, in gold, like the Guitar Hero pads.
+    {
+        juce::Graphics::ScopedSaveState save(g);
+        g.reduceClipRegion(headPath);
+
+        juce::ColourGradient gloss(
+            juce::Colours::white.withAlpha(note.isMuted ? 0.10f
+                                                        : (wasHit ? 0.45f : 0.34f)),
+            headBody.getX(), headBody.getY(),
+            juce::Colours::white.withAlpha(0.0f),
+            headBody.getX(), headBody.getCentreY(), false);
+        g.setGradientFill(gloss);
+        g.fillRect(headBody.withHeight(headBody.getHeight() * 0.55f));
+
+        if (! note.isMuted)
+        {
+            g.setColour(juce::Colours::white.withAlpha(wasHit ? 0.60f : 0.45f));
+            g.fillRoundedRectangle(headBody.reduced(2.5f).withHeight(1.2f),
+                                   0.6f);
+        }
+
+        if (wasHit && (attackBurst || holding))
+        {
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            constexpr double sweepMs = 1300.0;
+            const float phase = static_cast<float>(
+                std::fmod(nowMs, sweepMs) / sweepMs);
+            const float bandX = headBody.getX() - 30.0f
+                                + (headBody.getWidth() + 60.0f) * phase;
+            const float skew = headBody.getHeight() * 0.9f;
+            const float bandWidth = juce::jmax(8.0f,
+                                               headBody.getHeight() * 0.5f);
+
+            juce::Path band;
+            band.startNewSubPath(bandX, headBody.getBottom());
+            band.lineTo(bandX + skew, headBody.getY());
+            band.lineTo(bandX + skew + bandWidth, headBody.getY());
+            band.lineTo(bandX + bandWidth, headBody.getBottom());
+            band.closeSubPath();
+
+            g.setColour(juce::Colours::white.withAlpha(attackBurst ? 0.42f
+                                                                   : 0.24f));
+            g.fillPath(band);
+        }
+    }
 
     // An unfinished hold keeps the gold: the held part stays pale gold and the
     // part that was not played is a deeper gold, with a gold tick at the
@@ -532,30 +591,24 @@ void TablatureComponent::drawNote(juce::Graphics& g,
             0.0f, capsuleWidth,
             static_cast<float>((breakBeat - note.startBeat) * pixelsPerBeat));
 
-        if (breakX < body.getRight() - 1.0f)
+        g.saveState();
+        g.reduceClipRegion(headPath);
+
+        if (breakX < headBody.getRight() - 1.0f)
         {
-            g.saveState();
-            g.reduceClipRegion(bodyPath);
             g.setColour(UiColors::accentStrong.withAlpha(0.55f));
-            g.fillRect(breakX, body.getY(),
-                       body.getRight() - breakX, body.getHeight());
-            g.restoreState();
+            g.fillRect(breakX, headBody.getY(),
+                       headBody.getRight() - breakX, headBody.getHeight());
         }
 
-        if (breakX > body.getX() + 1.0f && breakX < body.getRight() - 1.0f)
+        if (breakX > headBody.getX() + 1.0f && breakX < headBody.getRight() - 1.0f)
         {
             g.setColour(UiColors::accentStrong);
-            g.fillRect(breakX, body.getY() + 1.0f,
-                       1.5f, body.getHeight() - 2.0f);
+            g.fillRect(breakX, headBody.getY() + 1.0f,
+                       1.5f, headBody.getHeight() - 2.0f);
         }
-    }
 
-    // A dead note gets the editor's neutral dark disc instead of the
-    // finger-coloured one: the gray X on top stays readable at every radius.
-    if (note.isMuted)
-    {
-        g.setColour(UiColors::surface2);
-        g.fillRoundedRectangle(body, noteRadius);
+        g.restoreState();
     }
 
     // A hit note keeps a gold outline for the rest of its life on screen; a
@@ -564,7 +617,12 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                              : (wasHit ? UiColors::accentStrong
                                        : juce::Colours::white.withAlpha(
                                              0.42f + 0.50f * flash)));
-    g.drawRoundedRectangle(body, noteRadius, 1.0f);
+    g.drawRoundedRectangle(headBody, noteRadius, 1.0f);
+
+    // Seam between the body and the lip.
+    g.setColour(juce::Colours::black.withAlpha(0.35f));
+    g.drawLine(headBody.getX() + 2.5f, headBody.getBottom() + 0.5f,
+               headBody.getRight() - 2.5f, headBody.getBottom() + 0.5f, 1.0f);
 
     if (isTarget)
     {
@@ -626,10 +684,12 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         arrangement.createPath(glyph);
     }
 
+    // The digit is centred in the body above the lip, not in the whole head.
     g.setColour(note.isMuted ? UiColors::muted : juce::Colours::black);
     g.fillPath(glyph,
                juce::AffineTransform::translation(x - noteRadius,
-                                                  y - noteRadius));
+                                                  y - noteRadius
+                                                      - lipHeight * 0.5f));
 
     // Vibrato as a wave inside the note body. It spans the whole duration
     // capsule, so a long vibrato is drawn long and an 8th keeps a short wave;
@@ -643,9 +703,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         if (waveWidth > 3.0f)
         {
             const float amplitude = juce::jmax(1.2f, noteRadius * 0.15f);
-            // Below the digit (which is centred in the head) and inside the
-            // lower edge of the capsule.
-            const float waveY = y + noteRadius * 0.68f;
+            // Below the digit and above the base lip of the 3D head.
+            const float waveY = y + noteRadius * 0.48f;
             const int periods = juce::jlimit(
                 2, 12, juce::roundToInt(waveWidth / (noteRadius * 0.9f)));
             const int steps = periods * 8;
