@@ -155,17 +155,18 @@ def test_real_gp4_markers_become_the_techniques_guitar_pro_shows():
     assert techniques["pull_off"] == 0
     assert techniques["slide"] == 34
     assert techniques["dead"] == 500
-    # (7)/9 in bar 4: the slide belongs to the held G7 head at the bar line
-    # (12.0, a tie continuation of the 11.5 attack); the destination is the G9
-    # at 12.25 on the same string and it is the note the file marks.
+    # A tie head is not drawn, so no gesture may live on one.
+    assert not any(note.tied and note.technique != "none" for note in document.notes)
+    # (7)/9 in bar 4: the G7 attack at 11.5 is held through the tie head at 12.0
+    # and slides into the G9 at 12.25 on the same string.
     slide = next(
         note
         for note in document.notes
-        if note.technique == "slide" and note.start_beat == pytest.approx(12.0)
+        if note.technique == "slide" and note.start_beat == pytest.approx(11.5)
     )
     assert (slide.string, slide.fret) == (2, 7)
     assert slide.slide_target_fret == 9
-    assert slide.tied is True
+    assert slide.tied is False
 
 
 # ---------------------------------------------------------------------------

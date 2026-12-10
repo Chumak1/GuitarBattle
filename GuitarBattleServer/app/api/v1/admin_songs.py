@@ -52,6 +52,8 @@ from app.services.song_chart import (
     chart_from_document,
     chart_from_midi,
     load_chart,
+    midi_chart_is_unplaced,
+    reposition_midi_chart,
     store_chart,
 )
 from app.services.song_access import (
@@ -1163,6 +1165,25 @@ def get_admin_song_chart(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Chart has not been created yet",
         )
+    # Old MIDI seeds wrote every note on the high string (``string = 0``), which
+    # the editor then drew as one row. Rebuild the positions from the stored
+    # pitches the first time such a chart is opened; a chart whose notes already
+    # spread is stored unchanged (the write is idempotent), and a Guitar Pro
+    # chart is never touched.
+    if record.source == SOURCE_MIDI and midi_chart_is_unplaced(record.data):
+        repaired = reposition_midi_chart(record.data)
+        if (repaired.get("notes") or []) != (record.data.get("notes") or []):
+            try:
+                record = store_chart(db, song, repaired, source=SOURCE_MIDI)
+                db.commit()
+            except OSError:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                    detail="Could not store the regenerated MIDI file",
+                ) from None
+            db.refresh(record)
+            db.refresh(song)
     return _chart_response(song, record)
 
 

@@ -15,6 +15,7 @@ scoring; the MIDI file stays the audio backing. These tests cover:
 from __future__ import annotations
 
 import io
+import uuid
 import zipfile
 
 import guitarpro
@@ -274,6 +275,88 @@ def test_midi_seed_keeps_unplayable_pitches():
     assert len(chart["notes"]) == 1
     assert 0 <= chart["notes"][0]["string"] <= 5
     assert 0 <= chart["notes"][0]["fret"] <= 36
+
+
+def test_midi_seed_places_pitches_on_playable_strings():
+    """A MIDI seed fingers each pitch like the client, not on the high string."""
+    chart = chart_from_midi(parse_midi(helpers.build_midi_bytes(note=60)), bpm=120)
+    note = chart["notes"][0]
+    # C4 = the B string, fret 1 (the high e would need fret -4).
+    assert (note["string"], note["fret"]) == (1, 1)
+
+    high = chart_from_midi(parse_midi(helpers.build_midi_bytes(note=76)), bpm=120)
+    assert (high["notes"][0]["string"], high["notes"][0]["fret"]) == (0, 12)
+
+    low = chart_from_midi(parse_midi(helpers.build_midi_bytes(note=40)), bpm=120)
+    assert (low["notes"][0]["string"], low["notes"][0]["fret"]) == (5, 0)
+
+
+def test_midi_seed_spreads_a_high_melody_over_several_strings():
+    """A phrase above the high E is not written as one long run on one row."""
+    midi = io.BytesIO()
+    track = mido.MidiTrack()
+    midi_file = mido.MidiFile(type=1, ticks_per_beat=480)
+    midi_file.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(120)))
+    for pitch in (70, 77, 70, 75, 70, 74, 70, 72, 70, 72, 77, 70):
+        track.append(mido.Message("note_on", note=pitch, velocity=90, time=0))
+        track.append(mido.Message("note_off", note=pitch, velocity=0, time=240))
+    midi_file.save(file=midi)
+
+    chart = chart_from_midi(parse_midi(midi.getvalue()), bpm=120)
+    assert len(chart["notes"]) == 12
+    strings = {note["string"] for note in chart["notes"]}
+    assert len(strings) > 1
+    # Every note keeps its sounding pitch on the chart tuning.
+    tuning = chart["tuning"]
+    assert [tuning[note["string"]] + note["fret"] for note in chart["notes"]] == [
+        70, 77, 70, 75, 70, 74, 70, 72, 70, 72, 77, 70
+    ]
+
+
+def test_stored_single_string_midi_chart_is_repaired_on_read(
+    db_client, db_session, admin_user
+):
+    """An old MIDI seed wrote every note on the high string; the editor heals it.
+
+    The chart is rebuilt from its stored pitches the first time it is opened,
+    stored once and returned unchanged afterwards (no revision churn).
+    """
+    from app.models.song import Song
+    from app.services.song_chart import store_chart
+
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    model = db_session.get(Song, uuid.UUID(song["id"]))
+    # The shape a broken seed leaves: one string, frets 0..12 (pitches 64..76).
+    broken = {
+        "format": "ffchart",
+        "source": "midi",
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "notes": [
+            {"string": 0, "fret": fret, "start_beat": beat, "duration_beats": 0.5}
+            for beat, fret in enumerate((0, 2, 6, 8, 12, 4, 7))
+        ],
+    }
+    store_chart(db_session, model, broken, source="midi")
+    db_session.commit()
+
+    first = db_client.get(_chart_url(song["id"]), headers=_admin_headers(admin_user))
+    assert first.status_code == 200, first.text
+    payload = first.json()
+    notes = payload["chart"]["notes"]
+    assert len(notes) == 7
+    assert len({note["string"] for note in notes}) > 1
+    tuning = payload["chart"]["tuning"]
+    assert sorted(tuning[note["string"]] + note["fret"] for note in notes) == sorted(
+        64 + fret for fret in (0, 2, 6, 8, 12, 4, 7)
+    )
+
+    again = db_client.get(_chart_url(song["id"]), headers=_admin_headers(admin_user))
+    assert again.status_code == 200
+    assert again.json()["revision"] == payload["revision"]
+    assert again.json()["chart"]["notes"] == notes
 
 
 # ---------------------------------------------------------------------------

@@ -560,7 +560,11 @@
     el.string.addEventListener("change", () => {
       const note = selectedNote();
       if (!note) return;
-      note.string = Number(el.string.value) || 0;
+      // Moving the attack to another string carries the tie heads with it.
+      const heads = note.tied ? [] : chainTiedHeads(note);
+      const string = Number(el.string.value) || 0;
+      note.string = string;
+      for (const head of heads) head.string = string;
       markDirty();
       render();
     });
@@ -945,38 +949,53 @@
     );
   }
 
-  /** Tie chains of a sorted note list: origin note -> end beat of its heads. */
-  function tieEndBeats(notes) {
+  /** Tie chains of a sorted note list: attack note -> end beat of its heads.
+   *
+   * A held note is written again as a tie head every time the chord around it
+   * changes, so the heads may skip beats (``Mystery 666.gp4`` holds D10 from
+   * 4.0 to 8.0 with heads at 6.0/6.5/7.0/7.5/7.75).  The attack's capsule spans
+   * the whole chain and the heads are not drawn; the sampler and the MIDI use
+   * the same end so the note sounds as long as it is printed.
+   */
+  const TIE_CHAIN_MAX_BEATS = 16;
+
+  function tieChainEnds(notes) {
     const ends = new Map();
-    const origins = new Map();
+    const origins = new Map(); // "string|fret" -> { note, end }
     for (const note of notes) {
       const key = `${note.string}|${Number(note.fret)}`;
+      const start = Number(note.start_beat) || 0;
+      const duration = Number(note.duration_beats) || 0;
       if (note.tied) {
-        const origin = origins.get(key);
-        if (origin) {
-          const end = Number(note.start_beat) + (Number(note.duration_beats) || 0);
-          ends.set(origin, Math.max(ends.get(origin) || 0, end));
-        }
+        const chain = origins.get(key);
+        if (!chain) continue; // a head without an attack is not drawn
+        const end = start + duration;
+        if (end - Number(chain.note.start_beat) > TIE_CHAIN_MAX_BEATS) continue;
+        chain.end = Math.max(chain.end, end);
+        ends.set(chain.note, chain.end);
         continue;
       }
-      origins.set(key, note);
+      origins.set(key, { note, end: start + duration });
     }
     return ends;
   }
 
-  /** Previous note on the same string and fret: the origin of a tie arc. */
-  function tiedOrigin(note, notes) {
-    let origin = null;
-    for (const candidate of notes) {
-      if (candidate === note) continue;
-      if (candidate.string !== note.string) continue;
-      if (Number(candidate.fret) !== Number(note.fret)) continue;
-      if (Number(candidate.start_beat) >= Number(note.start_beat) - 1e-6) continue;
-      if (!origin || Number(candidate.start_beat) > Number(origin.start_beat)) {
-        origin = candidate;
+  /** Tie heads of the chain started by ``note`` (same string and fret). */
+  function chainTiedHeads(note) {
+    const key = `${note.string}|${Number(note.fret)}`;
+    const heads = [];
+    let inside = false;
+    for (const candidate of sortedNotes()) {
+      if (candidate === note) {
+        inside = true;
+        continue;
       }
+      if (!inside) continue;
+      if (`${candidate.string}|${Number(candidate.fret)}` !== key) continue;
+      if (!candidate.tied) break; // the next attack starts its own chain
+      heads.push(candidate);
     }
-    return origin;
+    return heads;
   }
 
   /** The destination note of a slide: the next note on the same string. */
@@ -1062,17 +1081,25 @@
     );
 
     // Notes, then the technique glyphs that must sit under them.
+    // A tie head is not drawn: it lies inside the capsule of the attack it
+    // continues (Guitar Pro prints one held note, not a chain of heads).
+    const chainEnds = tieChainEnds(notes);
     for (const note of notes) {
+      if (note.tied) continue;
       const x = noteX(note.start_beat);
       const y = stringY(Math.max(0, Math.min(5, note.string)));
       const selected = note.id === state.selectedId;
       const isDead = note.dead || note.technique === "dead";
 
-      // Duration capsule: the head spans the written length, so the editor and
-      // the game show how long the note must be held. Short notes stay circles.
+      // Duration capsule: the head spans the written length, and a tie chain
+      // is one continuous capsule up to the last head, so the editor and the
+      // game show exactly how long the note is held.
+      const chainEnd = chainEnds.get(note) ?? (
+        Number(note.start_beat) + (Number(note.duration_beats) || 0)
+      );
       const capsuleWidth = Math.max(
         NOTE_RADIUS * 2,
-        (Number(note.duration_beats) || 0) * pixelsPerBeat()
+        (chainEnd - Number(note.start_beat)) * pixelsPerBeat()
       );
       const bodyX = x - NOTE_RADIUS;
 
@@ -1159,27 +1186,6 @@
           `<text x="${x + 6}" y="${toY + 2}" fill="#ffc107" font-size="10"
                  font-family="inherit">${bendLabel(note.bend_semitones)}</text>`
         );
-      }
-
-      // Tie: Guitar Pro prints the same fret again and joins the two heads
-      // with a shallow arc. The tied head keeps its digit and is not another
-      // attack (the client leaves it out of scoring).
-      if (note.tied) {
-        const origin = tiedOrigin(note, notes);
-        if (origin) {
-          const startX = noteX(origin.start_beat);
-          const fromX = startX + NOTE_RADIUS * 0.4;
-          const toX = x - NOTE_RADIUS * 0.4;
-          if (toX > fromX + 2) {
-            const peak = y - NOTE_RADIUS * 0.9;
-            const shoulder = y - NOTE_RADIUS * 0.15;
-            parts.push(
-              `<path d="M${fromX},${shoulder} Q${(fromX + toX) / 2},${peak} ${toX},${shoulder}"
-                     fill="none" stroke="rgba(235,242,250,0.7)" stroke-width="1.2"
-                     stroke-linecap="round"></path>`
-            );
-          }
-        }
       }
     }
 
@@ -1354,13 +1360,23 @@
 
   function noteAt(x, y) {
     const notes = sortedNotes();
+    const chainEnds = tieChainEnds(notes);
     let best = null;
     let bestDistance = Infinity;
     for (const note of notes) {
+      // A tie head lives inside the capsule of the attack it continues: it is
+      // never selected on its own, a click anywhere in the chain picks the
+      // attack.
+      if (note.tied) continue;
       const nx = noteX(note.start_beat);
       const ny = stringY(Math.max(0, Math.min(5, note.string)));
-      const width = Math.max(NOTE_RADIUS * 2,
-        (Number(note.duration_beats) || 0) * pixelsPerBeat());
+      const end = chainEnds.get(note) ?? (
+        Number(note.start_beat) + (Number(note.duration_beats) || 0)
+      );
+      const width = Math.max(
+        NOTE_RADIUS * 2,
+        (end - Number(note.start_beat)) * pixelsPerBeat()
+      );
       const insideBody = Math.abs(ny - y) <= NOTE_RADIUS
         && x >= nx - NOTE_RADIUS
         && x <= nx - NOTE_RADIUS + width;
@@ -1480,7 +1496,11 @@
     const note = selectedNote();
     if (!note) return;
     const fret = Math.max(0, Math.min(36, Math.round(Number(value) || 0)));
+    // The tie heads of the chain keep the same string and fret as the attack
+    // they continue, otherwise the chain would be split into two notes.
+    const heads = note.tied ? [] : chainTiedHeads(note);
     note.fret = fret;
+    for (const head of heads) head.fret = fret;
     // A dead note keeps its written fret, a slide destination follows the
     // same fret interval, so an edit never invents a second gesture.
     if (note.technique === "slide" && note.slide_target_fret != null) {
@@ -2356,7 +2376,7 @@
       // A tied head is not a new attack: it extends the sound of the note it
       // continues, exactly like the rendered MIDI. Collect the tie chains
       // first, then schedule only the attacks.
-      const tieEnds = tieEndBeats(notes);
+      const tieEnds = tieChainEnds(notes);
 
       for (const note of notes) {
         if (note.tied) continue; // continues the previous sound, no new strike
@@ -2746,15 +2766,21 @@
       );
     });
 
-    // TABS lane: note blocks at their start/duration.
+    // TABS lane: note blocks at their start/duration; a tie chain is one block
+    // and the tied heads are not drawn again.
     const tabsTop = timelineTabsTop();
     parts.push(
       `<rect x="0" y="${tabsTop}" width="${width}" height="${TL.tabsH}"
              fill="rgba(255,193,7,0.06)" stroke="rgba(255,193,7,0.25)" stroke-width="1"></rect>`
     );
+    const laneChains = tieChainEnds(
+      chart.notes.slice().sort((a, b) => a.start_beat - b.start_beat)
+    );
     for (const note of chart.notes) {
+      if (note.tied) continue;
       const start = Number(note.start_beat) || 0;
-      const duration = Math.max(0.25, Number(note.duration_beats) || 0.25);
+      const end = laneChains.get(note) ?? (start + (Number(note.duration_beats) || 0.25));
+      const duration = Math.max(0.25, end - start);
       const x = start * px;
       const w = Math.max(3, duration * px);
       const stringRow = Math.max(0, Math.min(5, Number(note.string) || 0));

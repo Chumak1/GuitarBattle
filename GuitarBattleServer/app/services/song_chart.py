@@ -106,6 +106,232 @@ class ChartError(ValueError):
     """Admin-facing chart problem that maps to 422."""
 
 
+def _midi_position(
+    midi_note: int,
+    tuning: list[int],
+    used_strings: set[int] | None = None,
+) -> tuple[int, int]:
+    """String/fret of a pitch for a MIDI seed (``TabMapper::midiNoteToPosition``).
+
+    Strings are scanned from the highest (chart string 0) to the lowest and the
+    first one whose ``fret = pitch - open`` is inside the neck wins, i.e. the
+    *thinnest playable string*. A chord skips a string it already sounds on. A
+    pitch that fits nowhere keeps the high string with the fret clamped, so a
+    seed never loses a note. This is the client's starting position; the full
+    fingering is optimised by :func:`_seed_positions`.
+    """
+    used = used_strings or set()
+    playable: list[tuple[int, int]] = []
+    for string, open_note in enumerate(tuning):
+        fret = midi_note - open_note
+        if 0 <= fret <= MAX_FRET:
+            playable.append((string, fret))
+    if playable:
+        preferred = [item for item in playable if item[0] not in used]
+        return (preferred or playable)[0]
+    fret = max(0, min(MAX_FRET, midi_note - tuning[0]))
+    return 0, fret
+
+
+#: The client's comfortable fret range: notes above it are only placed there
+#: when no lower position exists (``MidiParser::fitChartToTuning``).
+_SEED_COMFORT_FRET = 15
+#: The fingering optimiser is quadratic; longer files keep the simple mapping.
+_MAX_FINGERED_NOTES = 4000
+
+
+def _seed_positions(
+    pitches: list[int], tuning: list[int]
+) -> list[tuple[int, int]]:
+    """String/fret for each pitch of a MIDI seed, in the order given.
+
+    Port of the desktop client's ``MidiParser::fitChartToTuning``: every pitch
+    gets a candidate position on every string (fret within the comfortable
+    range first, the full neck as a fallback), and a Viterbi pass over the whole
+    phrase minimises the hand movement, so a high melody is not written as one
+    long run up the thin string. The cost model is the client's: hand shift is
+    the largest term, a string change adds a little, frets above 12 are
+    penalised and repeating a finger is discouraged.
+    """
+    if not pitches:
+        return []
+    simple = [_midi_position(pitch, tuning) for pitch in pitches]
+    if len(pitches) > _MAX_FINGERED_NOTES:
+        return simple
+
+    def candidates(pitch: int, initial_string: int):
+        def build(max_fret: int):
+            found = []
+            for string, open_note in enumerate(tuning):
+                fret = pitch - open_note
+                if fret < 0 or fret > max_fret:
+                    continue
+                penalty = max(0, fret - 12) * 18 + (0 if string == initial_string else 3)
+                if fret == 0:
+                    found.append((string, 0, 1, 0, penalty))
+                    continue
+                for hand in range(max(1, fret - 3), fret + 1):
+                    found.append((string, fret, hand, fret - hand + 1, penalty))
+            return found
+
+        found = build(min(_SEED_COMFORT_FRET, MAX_FRET))
+        if not found:
+            found = build(MAX_FRET)
+        if not found:
+            fret = max(0, min(MAX_FRET, pitch - tuning[0]))
+            found = [(0, fret, 1, 0, 0)]
+        return found
+
+    columns = [
+        candidates(pitch, simple[index][0]) for index, pitch in enumerate(pitches)
+    ]
+
+    impossible = 1_000_000_000
+    costs: list[list[int]] = []
+    previous: list[list[int]] = []
+    for index, column in enumerate(columns):
+        current_costs = [impossible] * len(column)
+        current_previous = [-1] * len(column)
+        for current_index, current in enumerate(column):
+            if index == 0:
+                current_costs[current_index] = current[4]
+                continue
+            for previous_index, prior in enumerate(columns[index - 1]):
+                if costs[index - 1][previous_index] >= impossible:
+                    continue
+                hand_shift = abs(current[2] - prior[2])
+                string_shift = abs(current[0] - prior[0])
+                cost = hand_shift * 24 + string_shift * 2 + current[4]
+                if hand_shift > 1:
+                    cost += 30 + hand_shift * 12
+                if (
+                    current[0] != prior[0]
+                    and current[1] == prior[1]
+                    and current[3] != 0
+                    and current[3] == prior[3]
+                ):
+                    cost += 14
+                if prior[3] != 0 and current[3] != 0 and prior[3] == current[3]:
+                    cost += 13
+                    if prior[0] != current[0]:
+                        cost += 9
+                    if prior[0] == current[0] and prior[1] != current[1] and hand_shift == 0:
+                        cost += 5
+                if (
+                    prior[3] != 0
+                    and current[3] != 0
+                    and prior[3] != current[3]
+                    and hand_shift <= 1
+                ):
+                    cost -= 2
+                if prior[3] == 4 and current[3] in (1, 2) and hand_shift <= 1:
+                    cost -= 4
+                total = costs[index - 1][previous_index] + cost
+                if total < current_costs[current_index]:
+                    current_costs[current_index] = total
+                    current_previous[current_index] = previous_index
+        costs.append(current_costs)
+        previous.append(current_previous)
+
+    best = min(range(len(costs[-1])), key=lambda item: costs[-1][item])
+    chosen: list[tuple[int, int]] = [(0, 0)] * len(pitches)
+    for index in range(len(pitches) - 1, -1, -1):
+        selected = columns[index][best]
+        chosen[index] = (selected[0], selected[1])
+        if index > 0:
+            prior = previous[index][best]
+            best = prior if prior >= 0 else 0
+    return chosen
+
+
+def _distinct_chord_positions(
+    positions: list[tuple[int, int]],
+    pitches: list[int],
+    starts: list[float],
+    tuning: list[int],
+) -> list[tuple[int, int]]:
+    """Give notes that start together different strings, like a real chord.
+
+    The fingering pass treats the file as one line; a chord (two notes on one
+    beat) must not end up on the same string. The move keeps the pitch: the
+    note takes the nearest playable string the chord does not use yet.
+    """
+    result = list(positions)
+    groups: dict[float, list[int]] = {}
+    for index, start in enumerate(starts):
+        groups.setdefault(round(start, 6), []).append(index)
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        used = {result[index][0] for index in indexes}
+        seen: set[int] = set()
+        for index in indexes:
+            string, fret = result[index]
+            if string not in seen:
+                seen.add(string)
+                continue
+            options = []
+            for candidate_string, open_note in enumerate(tuning):
+                if candidate_string in used:
+                    continue
+                candidate_fret = pitches[index] - open_note
+                if 0 <= candidate_fret <= MAX_FRET:
+                    options.append((candidate_string, candidate_fret))
+            if not options:
+                seen.add(string)
+                continue
+            options.sort(key=lambda item: (abs(item[1] - fret), item[0]))
+            string, fret = options[0]
+            used.add(string)
+            seen.add(string)
+            result[index] = (string, fret)
+    return result
+
+
+def midi_chart_is_unplaced(chart: dict) -> bool:
+    """A MIDI-seeded chart whose every note sits on the high string.
+
+    Old seeds wrote ``string = 0`` for the whole file; such a chart is repaired
+    on read (see :func:`reposition_midi_chart`) so the editor stops drawing the
+    song on one row.
+    """
+    notes = chart.get("notes") or []
+    return bool(notes) and all(int(note.get("string") or 0) == 0 for note in notes)
+
+
+def reposition_midi_chart(chart: dict) -> dict:
+    """Recompute string/fret of a MIDI-seeded chart from its sounding pitches.
+
+    The stored ``tuning[string] + fret`` is the pitch the seed used, so the
+    positions can be rebuilt without the original MIDI, with the same fingering
+    the seed and the client use.
+    """
+    tuning = _normalise_tuning(chart.get("tuning"))
+    capo = max(0, min(12, int(chart.get("capo") or 0)))
+    # Highest pitch first inside a chord, so the voicing keeps its top note.
+    ordered = sorted(
+        chart.get("notes") or [],
+        key=lambda note: (
+            float(note.get("start_beat") or 0.0),
+            -int(note.get("fret") or 0),
+        ),
+    )
+    pitches = [
+        tuning[int(note.get("string") or 0)] + int(note.get("fret") or 0) + capo
+        for note in ordered
+    ]
+    starts = [float(note.get("start_beat") or 0.0) for note in ordered]
+    positions = _distinct_chord_positions(
+        _seed_positions(pitches, tuning), pitches, starts, tuning
+    )
+    notes = [
+        {**note, "string": string, "fret": fret}
+        for note, (string, fret) in zip(ordered, positions)
+    ]
+    # Keep the original order (the chart document sorts by start/string itself).
+    return {**chart, "notes": notes}
+
+
 def _place_pitch(
     midi_note: int,
     tuning: list[int],
@@ -117,6 +343,8 @@ def _place_pitch(
     Chooses the lowest playable fret (open strings first), preferring a string
     that the current chord does not use yet. When no position fits, the note
     is moved by whole octaves and finally clamped, so a seed never loses a note.
+    This is the GP fallback (a written position is missing); a MIDI seed uses
+    :func:`_midi_position`, which mirrors the client's pitch mapping.
     """
     used = used_strings or set()
 
@@ -246,46 +474,48 @@ def chart_from_midi(
 ) -> dict:
     """Seed a chart from a parsed MIDI file.
 
-    Every MIDI note becomes a chart note with a deterministic position: the
-    lowest playable fret, and a distinct string for notes that share a start
-    tick where possible. Techniques start as ``none`` — the editor adds them.
-    Nothing is dropped: a note outside the selected neck is moved by octaves
-    and, if that still fails, clamped.
+    Every MIDI note becomes a chart note. The string and fret come from the
+    sounding pitch on the standard tuning with the client's fingering: the
+    thinnest playable string is the starting position (``C4`` becomes the B
+    string, fret 1) and a hand-position pass over the whole phrase keeps the
+    melody in one comfortable area instead of one long run up the high string.
+    Notes that share a start tick get distinct strings. Techniques start as
+    ``none`` — the editor adds them. Nothing is dropped: a pitch outside the
+    neck keeps the high string with the fret clamped.
     """
     ticks_per_beat = int(parsed.get("ticks_per_beat") or 0) or 480
     tuning = list(DEFAULT_TUNING)
 
-    groups: dict[int, list[dict]] = defaultdict(list)
+    # In reading order: start tick, highest pitch first inside a chord.
+    ordered: list[tuple[int, dict]] = []
     for note in parsed.get("notes", []):
-        groups[int(note["start_tick"])].append(note)
+        ordered.append((int(note["start_tick"]), note))
+    ordered.sort(key=lambda item: (item[0], -int(item[1]["midi_note"])))
+
+    pitches = [int(note["midi_note"]) for _, note in ordered]
+    starts = [tick / float(ticks_per_beat) for tick, _ in ordered]
+    positions = _distinct_chord_positions(
+        _seed_positions(pitches, tuning), pitches, starts, tuning
+    )
 
     chart_notes: list[dict] = []
-    index = 0
-    for start_tick in sorted(groups):
-        used: set[int] = set()
-        # Highest pitch takes the highest string: a chord keeps its voicing.
-        for note in sorted(
-            groups[start_tick], key=lambda item: int(item["midi_note"]), reverse=True
-        ):
-            midi_note = int(note["midi_note"])
-            string, fret = _place_pitch(midi_note, tuning, 0, used)
-            used.add(string)
-
-            end_tick = max(int(note["end_tick"]), start_tick + 1)
-            duration_beats = (end_tick - start_tick) / float(ticks_per_beat)
-            index += 1
-            chart_notes.append(
-                {
-                    "id": f"n{index}",
-                    "string": string,
-                    "fret": fret,
-                    "start_beat": round(start_tick / float(ticks_per_beat), 6),
-                    "duration_beats": round(max(0.01, duration_beats), 6),
-                    "velocity": max(1, min(127, int(note.get("velocity") or 90))),
-                    "technique": "none",
-                    "dead": False,
-                }
-            )
+    for index, ((start_tick, note), (string, fret)) in enumerate(
+        zip(ordered, positions), start=1
+    ):
+        end_tick = max(int(note["end_tick"]), start_tick + 1)
+        duration_beats = (end_tick - start_tick) / float(ticks_per_beat)
+        chart_notes.append(
+            {
+                "id": f"n{index}",
+                "string": string,
+                "fret": fret,
+                "start_beat": round(start_tick / float(ticks_per_beat), 6),
+                "duration_beats": round(max(0.01, duration_beats), 6),
+                "velocity": max(1, min(127, int(note.get("velocity") or 90))),
+                "technique": "none",
+                "dead": False,
+            }
+        )
 
     tempo_changes = [
         {

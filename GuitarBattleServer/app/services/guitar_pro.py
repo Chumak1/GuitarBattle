@@ -522,6 +522,8 @@ def _resolve_techniques(notes: list[GuitarProNote]) -> None:
         # the outcome would depend on the visit order.
         _resolve_hammer_pull(string_notes)
         _resolve_slides(string_notes)
+        # A hidden tie head must not own the only copy of a gesture.
+        _retarget_tied_techniques(string_notes)
 
 
 def _resolve_hammer_pull(string_notes: list[GuitarProNote]) -> None:
@@ -662,6 +664,36 @@ def _apply_slide(
     else:
         holder.slide_semitones = -2.0 if holder.slide_direction == "down" else 2.0
         holder.slide_reach_beats = max(0.05, holder.duration_beats * 0.5)
+
+
+def _retarget_tied_techniques(string_notes: list[GuitarProNote]) -> None:
+    """Keep a gesture on the attack of a tie chain, never on a hidden head.
+
+    The tablature and the game draw one continuous note for a tie chain and do
+    not draw the heads, so a slide (or a legato target) written on a head would
+    disappear.  The head is a continuation of the same sounding note, so the
+    gesture is stored on the attack that starts the chain instead.
+    """
+    origin_by_pitch: dict[int, GuitarProNote] = {}
+    for note in string_notes:
+        if note.tied:
+            origin = origin_by_pitch.get(note.midi_note)
+            if origin is None or note.technique in {"none", "dead"}:
+                continue
+            if origin.technique != "none":
+                continue
+            origin.technique = note.technique
+            origin.slide_direction = note.slide_direction
+            origin.slide_target_fret = note.slide_target_fret
+            origin.slide_semitones = note.slide_semitones
+            origin.slide_reach_beats = note.slide_reach_beats
+            note.technique = "none"
+            note.slide_direction = None
+            note.slide_target_fret = None
+            note.slide_semitones = 0.0
+            note.slide_reach_beats = 0.0
+            continue
+        origin_by_pitch[note.midi_note] = note
 
 
 # ---------------------------------------------------------------------------
