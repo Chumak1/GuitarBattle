@@ -785,11 +785,15 @@ void TablatureComponent::paint(juce::Graphics& g)
     const int gapCount = juce::jmax(1, stringCount - 1);
     const float gapCountF = static_cast<float>(gapCount);
 
-    // Keep the six-string staff compact: the old 56 px maximum pushed the
-    // strings far apart and made the tablature card feel oversized.
-    layoutStringSpacing = juce::jlimit(stringCount > 6 ? 11.0f : 13.0f,
-                                       22.0f,
-                                       available / gapCountF);
+    // Fewer strings need the old, readable sizes: a four-string bass tab was
+    // unreadable at the compact six-string spacing. Six and more strings stay
+    // compact so dense guitar runs do not overlap.
+    const bool fourString = stringCount <= 4;
+
+    layoutStringSpacing = juce::jlimit(
+        fourString ? 28.0f : (stringCount > 6 ? 11.0f : 13.0f),
+        fourString ? 56.0f : 30.0f,
+        available / gapCountF);
 
     const float staffHeight = layoutStringSpacing * gapCountF;
     layoutFirstStringY = juce::jmax(58.0f,
@@ -824,8 +828,9 @@ void TablatureComponent::paint(juce::Graphics& g)
     // A dense tab must stay readable: the old 22 px cap turned every note into
     // a large disc that covered the next one on fast runs. The head now stays
     // compact; duration is shown by a capped capsule plus a thin tail.
-    const float noteRadius =
-        juce::jlimit(6.0f, 9.5f, layoutStringSpacing * 0.30f);
+    const float noteRadius = fourString
+        ? juce::jlimit(12.0f, 22.0f, layoutStringSpacing * 0.40f)
+        : juce::jlimit(6.0f, 10.0f, layoutStringSpacing * 0.30f);
 
     g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
 
