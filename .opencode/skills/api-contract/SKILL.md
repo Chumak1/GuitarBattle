@@ -52,6 +52,7 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | POST | `/admin/songs/{id}/files/midi` | Bearer admin, multipart `file`; MIDI `.mid`/`.midi` **или** Guitar Pro `.gp3`/`.gp4`/`.gp5`/`.gp`/`.gp7` | новый `SongFile` (`role=midi`), активный; прежние версии роли — архив; Guitar Pro парсится в чарт + MIDI (чарт `revision=1`, `source=guitar_pro`), MIDI-загрузка сеет чарт с авто-струнами/ладами (`source=midi`); `.gpx` → 415, битый/пустой GP → 422 |
 | GET | `/admin/songs/{id}/chart` | Bearer admin | `{song_id, revision, source, song_version, updated_at, chart}`; 404 `Chart has not been created yet`, если чарта нет |
 | PUT | `/admin/songs/{id}/chart` | Bearer admin, тело — документ `ffchart` (без `revision`/`source`: их назначает сервер) | валидация (струны 0..5, лады 0..36, `duration_beats > 0`, известная техника, размер такта), запись, `revision += 1`, `Song.version += 1`, MIDI перегенерируется из чарта (прежний файл — в архив); 422 с полем, 404 неизвестная песня |
+| POST | `/admin/songs/{id}/chart/import-guitar-pro` | Bearer admin, multipart `file`; `.gp3/.gp4/.gp5/.gp/.gp7` | редакторский ярлык: GP-файл парсится один раз, из него строится чарт (`source=guitar_pro`) и MIDI, активный `role=midi` заменяется (прежний — в архив); `revision` и `Song.version` +1 **один раз** за импорт; существующий чарт заменяется безусловно (UI спрашивает подтверждение); возвращает `AdminSongChartResponse`; `.gpx` → 415, битый/пустой GP → 422, >20 МиБ → 413, чужая песня → 404 |
 | POST | `/admin/songs/{id}/chart/seed?overwrite=false` | Bearer admin | чарт из активного MIDI: детерминированное отображение «минимальный лад, разные струны в аккорде», ничего не теряется, техники `none`; 409 если чарт уже есть и `overwrite` не задан; 404 без MIDI; 422 пустой MIDI |
 | POST | `/admin/songs/{id}/files/audio/{role}` | Bearer admin, multipart `file`; `role`: `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview` | новый `SongFile`, активный; прежние версии роли — архив. `instrumental` — один MP3 «всё вместе» для `audio_mode=instrumental`; `preview` — полный микс, не влияет на `readiness`/публикацию и не меняет `Song.version` |
 | DELETE | `/admin/songs/{id}/files/preview` | Bearer admin | 204, идемпотентно; удаляет все версии preview (файлы и строки), `Song.version` не меняется |
@@ -1573,7 +1574,6 @@ created_at, updated_at)`. Одна строка на песню. `revision` ув
 - `revision` в теле `PUT` игнорируется: ревизию и `source` назначает сервер.
 
 Импорт Guitar Pro (GP3/4/5 через PyGuitarPro; GP7/8 — ZIP + `Content/score.gpif`):
-
 - GP5: `note.string` (1 = высокая E), `note.value`, `note.effect.hammer`,
   `note.effect.slides`, `NoteType.dead`, `track.strings`, `track.offset` (капо).
 - GPIF: `String`/`Fret`/`Midi`/`Muted`, `HopoOrigin`/`HopoDestination`
@@ -1592,6 +1592,15 @@ MIDI-загрузка: сервер парсит файл и создаёт ба
 также первое `POST .../files/{id}/analyze`, если чарта ещё нет. Существующий
 чарт (возможно, с ручными техниками) никогда не перезаписывается автоматически;
 для этого есть `seed?overwrite=true`.
+
+Импорт из редактора: `POST /admin/songs/{id}/chart/import-guitar-pro`
+(multipart) — тот же разбор GP, что у загрузки в «Файлах», но применяется к
+чарту песни: чарт `source=guitar_pro` и MIDI из одного документа, активный
+`role=midi` заменяется, `revision` и `Song.version` увеличиваются **по одному
+разу** за импорт (не «загрузка + сохранение»). Существующий чарт заменяется
+безусловно; админка спрашивает «Заменить текущий чарт файлом Guitar Pro?».
+Кнопки в редакторе: «Из Guitar Pro» в пустом состоянии и «Guitar Pro» в
+тулбаре; «Создать из MIDI» остаётся путём для MIDI-only песен.
 
 **Скоринг.** Чарт, а не MIDI, решает, какие ноты считать:
 

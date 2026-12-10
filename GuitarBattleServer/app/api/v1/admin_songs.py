@@ -1294,6 +1294,111 @@ def seed_admin_song_chart(
     return _chart_response(song, record)
 
 
+@router.post(
+    "/{song_id}/chart/import-guitar-pro",
+    response_model=AdminSongChartResponse,
+    summary="Replace the chart with a Guitar Pro file",
+)
+async def import_admin_song_chart_from_guitar_pro(
+    song_id: UUID,
+    file: UploadFile = File(
+        ...,
+        description="Guitar Pro file: .gp3, .gp4, .gp5, .gp or .gp7",
+    ),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongChartResponse:
+    """Editor shortcut: a Guitar Pro file becomes the chart and the MIDI backing.
+
+    Exactly the conversion of ``POST /admin/songs/{id}/files/midi`` for a GP
+    file, but applied to the chart of an existing song so the administrator does
+    not have to leave the tab editor:
+
+    * the GP document is parsed once; the chart is built from it
+      (``source = guitar_pro``) and the MIDI is re-rendered from that chart, so
+      the two can never disagree;
+    * the active ``role=midi`` file is replaced (the previous version stays
+      archived, exactly like an upload);
+    * ``Song.version`` and the chart ``revision`` are each bumped **once** per
+      import — one composed change, not an upload plus a save;
+    * an existing chart is replaced. The editor asks for confirmation first, but
+      the endpoint itself is unconditional so a scripted import needs no second
+      call;
+    * ``.gpx`` → 415 with the export hint, a damaged/empty GP → 422, an
+      oversized file → 413, unknown song → 404.
+    """
+    song = db.get(Song, song_id)
+    if song is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Song not found")
+
+    original_name = Path(file.filename or "").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix in UNSUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=(
+                "Guitar Pro 6 (.gpx) files are not supported. "
+                "Export the tab as .gp5 or .gp (Guitar Pro 7 or newer) and upload it again."
+            ),
+        )
+    if suffix not in GUITAR_PRO_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only .gp3, .gp4, .gp5, .gp and .gp7 Guitar Pro files are accepted",
+        )
+
+    # The same limit and the same +1 read trick as the MIDI upload, so an
+    # oversized file is rejected before anything is parsed.
+    try:
+        data = await file.read(settings.max_midi_upload_bytes + 1)
+    finally:
+        await file.close()
+
+    if len(data) > settings.max_midi_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Guitar Pro file exceeds the 20 MiB upload limit",
+        )
+
+    try:
+        document = parse_guitar_pro_document(
+            data,
+            original_name,
+            fallback_bpm=float(song.bpm) if song.bpm else None,
+        )
+        chart_payload = chart_from_document(document, source=SOURCE_GUITAR_PRO)
+    except GuitarProUnsupportedFormat as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+        ) from exc
+    except GuitarProParseError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    try:
+        # regenerate_midi: the MIDI is rendered from the chart built above, so
+        # both sides of the contract come from one parsed document.
+        record = store_chart(
+            db,
+            song,
+            chart_payload,
+            source=SOURCE_GUITAR_PRO,
+            regenerate_midi=True,
+        )
+        db.commit()
+    except OSError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail="Could not store the imported chart or its MIDI file",
+        ) from exc
+
+    db.refresh(record)
+    db.refresh(song)
+    return _chart_response(song, record)
+
+
 # ---------------------------------------------------------------------------
 # Tester access list (a "test" song)
 # ---------------------------------------------------------------------------

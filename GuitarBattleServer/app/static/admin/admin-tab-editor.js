@@ -137,15 +137,24 @@
               <div>
                 <div class="fw-semibold">У песни ещё нет чарта</div>
                 <p class="small text-secondary mb-0">
-                  Создайте базовый чарт из загруженного MIDI: струны и лады
-                  проставятся автоматически, ноты не потеряются. Техники
-                  (H/P, слайд, dead note) добавляются здесь.
+                  Загрузите файл Guitar Pro — струны, лады и техники (H/P,
+                  слайд, dead note, bend) перенесутся из него. Если есть только
+                  MIDI, создайте базовый чарт из него: струны и лады
+                  проставятся автоматически, ноты не потеряются.
                 </p>
               </div>
-              <button type="button" class="btn btn-warning" id="tabEditorSeedButton">
-                <i class="bi bi-magic me-1"></i>Создать из MIDI
-              </button>
+              <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-outline-light" id="tabEditorSeedGpButton">
+                  <i class="bi bi-file-earmark-music me-1"></i>Из Guitar Pro
+                </button>
+                <button type="button" class="btn btn-warning" id="tabEditorSeedButton">
+                  <i class="bi bi-magic me-1"></i>Создать из MIDI
+                </button>
+              </div>
             </div>
+
+            <input type="file" id="tabEditorGpInput" accept=".gp3,.gp4,.gp5,.gp,.gp7"
+                   class="d-none" aria-hidden="true">
 
             <div class="tab-editor-toolbar">
               <div class="tab-editor-group">
@@ -165,6 +174,10 @@
                 <select class="form-select form-select-sm tab-editor-string" id="tabEditorString" aria-label="Струна"></select>
               </div>
               <div class="tab-editor-group">
+                <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorGpButton"
+                        title="Заменить чарт файлом Guitar Pro">
+                  <i class="bi bi-file-earmark-music me-1"></i>Guitar Pro
+                </button>
                 <button type="button" class="btn btn-outline-danger btn-sm" id="tabEditorDelete" title="Удалить ноту">
                   <i class="bi bi-trash3"></i>
                 </button>
@@ -208,6 +221,9 @@
       alert: byId("tabEditorAlert"),
       seed: byId("tabEditorSeed"),
       seedButton: byId("tabEditorSeedButton"),
+      seedGpButton: byId("tabEditorSeedGpButton"),
+      gpInput: byId("tabEditorGpInput"),
+      gpButton: byId("tabEditorGpButton"),
       fret: byId("tabEditorFret"),
       fretUp: byId("tabEditorFretUp"),
       fretDown: byId("tabEditorFretDown"),
@@ -251,6 +267,14 @@
     const el = state.elements;
 
     el.seedButton.addEventListener("click", () => seedChart());
+    el.seedGpButton.addEventListener("click", () => pickGuitarProFile());
+    el.gpButton.addEventListener("click", () => pickGuitarProFile());
+    el.gpInput.addEventListener("change", () => {
+      const file = el.gpInput.files && el.gpInput.files[0];
+      // Reset so picking the same file twice still fires "change".
+      el.gpInput.value = "";
+      if (file) importGuitarPro(file);
+    });
     el.save.addEventListener("click", () => saveChart());
     el.fretUp.addEventListener("click", () => bumpFret(1));
     el.fretDown.addEventListener("click", () => bumpFret(-1));
@@ -888,6 +912,70 @@
       el.alert.hidden = false;
     } finally {
       state.busy = false;
+    }
+  }
+
+  /** Guitar Pro import: the editor shortcut for the same conversion as the
+   * Files modal upload. A chart is replaced, so the administrator confirms
+   * first; the endpoint itself is unconditional. */
+  function pickGuitarProFile() {
+    if (state.busy) return;
+    if (!state.chart) {
+      state.elements.gpInput.click();
+      return;
+    }
+    const confirmed = window.confirm(
+      "Заменить текущий чарт файлом Guitar Pro?"
+    );
+    if (confirmed) state.elements.gpInput.click();
+  }
+
+  async function importGuitarPro(file) {
+    if (state.busy) return;
+    state.busy = true;
+    const el = state.elements;
+    el.alert.hidden = true;
+    el.gpButton.disabled = true;
+    el.seedGpButton.disabled = true;
+
+    try {
+      const form = new FormData();
+      form.append("file", file);
+
+      // No Content-Type here: the browser must add the multipart boundary.
+      const response = await fetch(
+        `${API_BASE}/admin/songs/${state.songId}/chart/import-guitar-pro`,
+        { method: "POST", headers: authHeaders(), body: form }
+      );
+      if (response.status === 401) {
+        if (window.FFAdmin && typeof window.FFAdmin.handleUnauthorized === "function") {
+          window.FFAdmin.handleUnauthorized();
+        }
+        throw new Error("Сессия истекла, войдите заново");
+      }
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        let detail = body.detail;
+        if (Array.isArray(detail)) {
+          detail = detail
+            .map((item) => `${(item.loc || []).join(".")}: ${item.msg}`)
+            .join("; ");
+        }
+        throw new Error(detail || `Ошибка ${response.status}`);
+      }
+
+      await loadChart();
+      toast("Чарт и MIDI загружены из Guitar Pro", "success");
+      if (window.FFAdmin && window.FFAdmin.reloadSongs) window.FFAdmin.reloadSongs();
+    } catch (error) {
+      el.alert.textContent = error.message;
+      el.alert.hidden = false;
+      // A failed first import must keep the "no chart yet" offer on screen.
+      if (state.chart === null) el.seed.hidden = false;
+    } finally {
+      state.busy = false;
+      el.gpButton.disabled = false;
+      el.seedGpButton.disabled = false;
     }
   }
 

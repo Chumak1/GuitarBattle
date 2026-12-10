@@ -497,3 +497,190 @@ def test_chart_requires_admin(db_client, db_session, user_account):
         headers=user_account["headers"],
     )
     assert response.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Guitar Pro import from the editor
+# ---------------------------------------------------------------------------
+def _import_gp(client, headers, song_id, filename, data):
+    return client.post(
+        f"{helpers.API}/admin/songs/{song_id}/chart/import-guitar-pro",
+        files={"file": (filename, data, "application/octet-stream")},
+        headers=headers,
+    )
+
+
+def test_import_guitar_pro_creates_chart_and_midi(
+    db_client, db_session, admin_user
+):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    version_before = song["version"]
+
+    response = _import_gp(
+        db_client,
+        _admin_headers(admin_user),
+        song["id"],
+        "techniques.gp5",
+        _technique_gp5(),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    # One revision and exactly one song version per import.
+    assert body["revision"] == 1
+    assert body["source"] == "guitar_pro"
+    assert body["song_version"] == version_before + 1
+
+    notes = body["chart"]["notes"]
+    assert [note["technique"] for note in notes] == [
+        "none",
+        "hammer_on",
+        "slide",
+        "none",
+        "dead",
+    ]
+    assert notes[2]["slide_target_fret"] == 7
+    assert notes[4]["dead"] is True
+
+    # The active MIDI was regenerated from the same document.
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}",
+        headers=_admin_headers(admin_user),
+    ).json()
+    assert detail["version"] == version_before + 1
+    midi_file = detail["assets"]["midi"]
+    assert midi_file is not None
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    assert downloaded.status_code == 200
+    parsed = parse_midi(downloaded.content)
+    assert parsed["note_count"] == 5
+    assert min(note["velocity"] for note in parsed["notes"]) == 1
+
+
+def test_import_guitar_pro_replaces_an_existing_chart_once(
+    db_client, db_session, admin_user
+):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    db_client.post(
+        f"{helpers.API}/admin/songs/{song['id']}/files/midi",
+        files={"file": ("chart.mid", helpers.build_midi_bytes(note=64), "audio/midi")},
+        headers=_admin_headers(admin_user),
+    )
+    before = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    assert before["version"] == song["version"] + 1
+    first_chart = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()
+    assert first_chart["revision"] == 1
+    assert first_chart["source"] == "midi"
+
+    replaced = _import_gp(
+        db_client,
+        _admin_headers(admin_user),
+        song["id"],
+        "techniques.gp5",
+        _technique_gp5(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    body = replaced.json()
+    assert body["revision"] == 2
+    assert body["source"] == "guitar_pro"
+    assert body["song_version"] == before["version"] + 1
+
+    after = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    assert after["version"] == before["version"] + 1
+    # Exactly two active files can never exist for the role.
+    files = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files",
+        headers=_admin_headers(admin_user),
+    ).json()
+    active_midi = [
+        item for item in files if item["role"] == "midi" and item["is_active"]
+    ]
+    assert len(active_midi) == 1
+
+
+def test_import_guitar_pro_accepts_a_gpif_file(db_client, db_session, admin_user):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    response = _import_gp(
+        db_client,
+        _admin_headers(admin_user),
+        song["id"],
+        "techniques.gp",
+        _technique_gpif(),
+    )
+    assert response.status_code == 200, response.text
+    notes = response.json()["chart"]["notes"]
+    assert [note["technique"] for note in notes] == [
+        "none",
+        "hammer_on",
+        "slide",
+        "none",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("filename", "data", "status"),
+    [
+        ("old.gpx", b"BCFZ\x04\x10\x01\x00", 415),
+        ("chart.txt", b"hello", 415),
+        ("broken.gp5", b"not a guitar pro file", 422),
+        ("broken.gp", b"PK\x03\x04not really a zip", 422),
+    ],
+)
+def test_import_guitar_pro_rejects_bad_files(
+    db_client, db_session, admin_user, filename, data, status
+):
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    response = _import_gp(
+        db_client, _admin_headers(admin_user), song["id"], filename, data
+    )
+    assert response.status_code == status, response.text
+    if status == 415:
+        assert "Guitar Pro" in response.json()["detail"] or ".gp5" in response.json()["detail"]
+
+
+def test_import_guitar_pro_rejects_oversized_file(
+    db_client, db_session, admin_user, monkeypatch
+):
+    from app.config import settings
+
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    monkeypatch.setattr(settings, "max_midi_upload_bytes", 1024, raising=False)
+    response = _import_gp(
+        db_client,
+        _admin_headers(admin_user),
+        song["id"],
+        "big.gp5",
+        b"x" * 2048,
+    )
+    assert response.status_code == 413, response.text
+
+
+def test_import_guitar_pro_unknown_song_is_404(db_client, db_session, admin_user):
+    response = _import_gp(
+        db_client,
+        _admin_headers(admin_user),
+        "00000000-0000-0000-0000-000000000000",
+        "chart.gp5",
+        _technique_gp5(),
+    )
+    assert response.status_code == 404, response.text
+
+
+def test_import_guitar_pro_requires_admin(db_client, db_session, user_account):
+    response = _import_gp(
+        db_client,
+        user_account["headers"],
+        "00000000-0000-0000-0000-000000000000",
+        "chart.gp5",
+        _technique_gp5(),
+    )
+    assert response.status_code == 403
