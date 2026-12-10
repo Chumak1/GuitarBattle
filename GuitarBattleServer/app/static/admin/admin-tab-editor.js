@@ -360,6 +360,14 @@
                 <label class="tl-check" title="Подмешать гитарную линию из семплов">
                   <input type="checkbox" id="tlGuitar"> гитара
                 </label>
+                <button type="button" class="btn btn-outline-light btn-sm" id="tlMetronome"
+                        aria-pressed="false"
+                        title="Метроном только для редактора; в чарт и игру не сохраняется">
+                  <i class="bi bi-stopwatch me-1"></i>Метроном
+                </button>
+                <input type="range" id="tlMetronomeVolume" min="0" max="100" value="50"
+                       class="tl-volume" aria-label="Громкость метронома"
+                       title="Громкость метронома (не влияет на микс)">
                 <span class="tl-label">Громкость</span>
                 <input type="range" id="tlVolume" min="0" max="100" value="80"
                        class="tl-volume" aria-label="Громкость таймлайна">
@@ -424,6 +432,8 @@
       tlVolume: byId("tlVolume"),
       tlStatus: byId("tlStatus"),
       tlStart: byId("tlStart"),
+      tlMetronome: byId("tlMetronome"),
+      tlMetronomeVolume: byId("tlMetronomeVolume"),
       mode: byId("tabEditorMode"),
       legendGrid: byId("tabEditorLegend"),
       tlLabels: byId("tlLabels"),
@@ -536,6 +546,12 @@
     el.tlStop.addEventListener("click", () => stopAllAudio());
     el.tlVolume.addEventListener("input", () => {
       setMasterVolume(Number(el.tlVolume.value) / 100);
+    });
+    el.tlMetronome.addEventListener("click", () => {
+      setMetronomeEnabled(!Metronome.enabled);
+    });
+    el.tlMetronomeVolume.addEventListener("input", () => {
+      setMetronomeVolume(Number(el.tlMetronomeVolume.value) / 100);
     });
     el.tlSvg.addEventListener("pointerdown", onTimelinePointerDown);
     el.tlSvg.addEventListener("pointermove", onTimelinePointerMove);
@@ -1454,6 +1470,8 @@
     //: Dedicated sampler output: the toolbar «Гитара» button stays audible
     //: even when the timeline volume slider is low. It is not the stem mix.
     samplerGain: null,
+    //: Metronome output: editor-only, independent of the timeline volume.
+    metronomeGain: null,
     noise: null,
     volume: 0.8,
   };
@@ -1469,6 +1487,9 @@
       Audio.samplerGain = Audio.ctx.createGain();
       Audio.samplerGain.gain.value = 0.9;
       Audio.samplerGain.connect(Audio.ctx.destination);
+      Audio.metronomeGain = Audio.ctx.createGain();
+      Audio.metronomeGain.gain.value = 1.0;
+      Audio.metronomeGain.connect(Audio.ctx.destination);
     }
     if (Audio.ctx.state === "suspended") {
       Audio.ctx.resume().catch(() => {});
@@ -1479,6 +1500,170 @@
   function setMasterVolume(value) {
     Audio.volume = Math.max(0, Math.min(1, Number(value) || 0));
     if (Audio.master) Audio.master.gain.value = Audio.volume;
+  }
+
+  // --- Metronome (editor only) -------------------------------------------
+  const METRONOME_STORAGE = "gb.tabEditor.metronome";
+  const METRONOME_VOLUME_STORAGE = "gb.tabEditor.metronomeVolume";
+
+  const Metronome = {
+    enabled: false,
+    volume: 0.5,
+    buffer: null,
+    loading: null,
+    timer: 0,
+    nextBeat: 0,
+    transport: null,
+    secondsForBeat: null,
+    fromSeconds: 0,
+    beatsPerBar: 4,
+    url: "",
+  };
+
+  function updateMetronomeUi() {
+    const el = state.elements;
+    if (el.tlMetronome) {
+      el.tlMetronome.classList.toggle("active", Metronome.enabled);
+      el.tlMetronome.setAttribute("aria-pressed", Metronome.enabled ? "true" : "false");
+    }
+    if (el.tlMetronomeVolume) {
+      el.tlMetronomeVolume.value = String(Math.round(Metronome.volume * 100));
+    }
+  }
+
+  async function ensureMetronomeSample() {
+    if (Metronome.buffer) return Metronome.buffer;
+    if (Metronome.loading) return Metronome.loading;
+
+    Metronome.loading = (async () => {
+      const response = await fetch(`${CLIENT_ASSETS}/manifest`, {
+        headers: authHeaders(),
+      });
+      if (!response.ok) throw new Error(`манифест ${response.status}`);
+      const manifest = await response.json();
+      const files = Array.isArray(manifest.files) ? manifest.files : [];
+      const pick = (name) => files.find((file) => file.path === name);
+      const file = pick("metronome/wooden-metronome-click.wav")
+        || pick("metronome/light-clicking-perc.wav");
+      if (!file) throw new Error("клик метронома не найден в банке");
+
+      const data = await fetchClientAsset(file.path, false);
+      Metronome.buffer = await audioContext().decodeAudioData(data);
+      Metronome.url = file.path;
+      setTimelineStatus(`метроном: ${file.path}`);
+      return Metronome.buffer;
+    })()
+      .catch((error) => {
+        setTimelineStatus(`метроном: синтез клика (${error.message})`, true);
+        return null;
+      })
+      .finally(() => {
+        Metronome.loading = null;
+      });
+
+    return Metronome.loading;
+  }
+
+  function playMetronomeClick(time, accent) {
+    const ctx = audioContext();
+    const gain = ctx.createGain();
+    const level = (accent ? 0.75 : 0.45) * Metronome.volume;
+
+    if (Metronome.buffer) {
+      const source = ctx.createBufferSource();
+      source.buffer = Metronome.buffer;
+      gain.gain.value = level;
+      source.connect(gain).connect(Audio.metronomeGain);
+      source.start(time);
+      return;
+    }
+
+    // Labelled fallback: a short synthesized click if the WAV cannot load.
+    const osc = ctx.createOscillator();
+    osc.type = "square";
+    osc.frequency.value = accent ? 1568 : 1046;
+    gain.gain.setValueAtTime(level, time);
+    gain.gain.exponentialRampToValueAtTime(0.001, time + 0.04);
+    osc.connect(gain).connect(Audio.metronomeGain);
+    osc.start(time);
+    osc.stop(time + 0.05);
+  }
+
+  /** 25 ms lookahead scheduler; clicks sit on chart beats, the first beat of
+      each bar is accented. Tempo changes use the chart's secondsForBeat. */
+  function startMetronome(transport) {
+    stopMetronome();
+    if (!Metronome.enabled || !state.chart || !transport) return;
+
+    const ctx = audioContext();
+    const secondsForBeat = makeBeatToSeconds(state.chart);
+    const from = Math.max(0, Number(transport.fromBeat) || 0);
+
+    Metronome.transport = transport;
+    Metronome.secondsForBeat = secondsForBeat;
+    Metronome.fromSeconds = secondsForBeat(from);
+    Metronome.beatsPerBar = beatsPerMeasure();
+    Metronome.nextBeat = Math.ceil(from - 1e-6);
+
+    Metronome.timer = window.setInterval(() => {
+      if (!Metronome.transport || !Metronome.transport.playing) {
+        stopMetronome();
+        return;
+      }
+
+      const now = ctx.currentTime;
+      const horizon = now + 0.2;
+
+      for (let guard = 0; guard < 64; guard += 1) {
+        const beat = Metronome.nextBeat;
+        const when = Metronome.transport.startAt
+          + secondsForBeat(beat) - Metronome.fromSeconds;
+        if (when > horizon) break;
+
+        if (when >= now - 0.05) {
+          const barPos = beat / Metronome.beatsPerBar;
+          const accent = Math.abs(barPos - Math.round(barPos)) < 1e-6;
+          playMetronomeClick(Math.max(now + 0.005, when), accent);
+        }
+        Metronome.nextBeat += 1;
+      }
+    }, 25);
+  }
+
+  function stopMetronome() {
+    if (Metronome.timer) {
+      window.clearInterval(Metronome.timer);
+      Metronome.timer = 0;
+    }
+    Metronome.transport = null;
+  }
+
+  function setMetronomeEnabled(enabled) {
+    Metronome.enabled = Boolean(enabled);
+    try {
+      window.localStorage.setItem(METRONOME_STORAGE, Metronome.enabled ? "1" : "0");
+    } catch (error) {
+      /* storage may be unavailable */
+    }
+    updateMetronomeUi();
+
+    if (!Metronome.enabled) {
+      stopMetronome();
+      return;
+    }
+
+    ensureMetronomeSample().finally(() => {
+      if (state.timeline.transport) startMetronome(state.timeline.transport);
+    });
+  }
+
+  function setMetronomeVolume(value) {
+    Metronome.volume = Math.max(0, Math.min(1, Number(value) || 0));
+    try {
+      window.localStorage.setItem(METRONOME_VOLUME_STORAGE, String(Metronome.volume));
+    } catch (error) {
+      /* storage may be unavailable */
+    }
   }
 
   /** Tempo map of the chart: [{beat, bpm}], always starting at beat 0. */
@@ -2521,6 +2706,7 @@
         ? "семплер гитары поверх стемов; выключи «гитара», чтобы слышать оригинальный микс"
         : (withGuitar ? "играет: гитара (без аудиодорожек)" : "играет: аудио"));
       startPlayhead(secondsToBeat, from);
+      startMetronome(state.timeline.transport);
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
@@ -2711,6 +2897,7 @@
       el.play.classList.add("active");
       setTimelineStatus("гитара играет");
       startPlayhead(secondsToBeat, from);
+      startMetronome(state.timeline.transport);
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
@@ -2736,6 +2923,7 @@
     state.timeline.raf = 0;
     for (const lane of state.timeline.lanes) lane.gainNode = null;
     GuitarSampler.stop();
+    stopMetronome();
     // The Preview MP3 is a separate HTML audio element: pausing the chart
     // transport must silence it too, or the song keeps playing in the
     // background after Space/Stop.
@@ -2904,6 +3092,20 @@
     state.elements.subtitle.textContent = state.songTitle;
     state.elements.wrapper.querySelector(".tab-editor-scroll").scrollLeft = 0;
     state.modal.show();
+
+    // Editor-only metronome: preference is remembered locally, never in the
+    // chart. The click WAV loads in the background.
+    try {
+      Metronome.enabled = window.localStorage.getItem(METRONOME_STORAGE) === "1";
+      const storedVolume = Number(window.localStorage.getItem(METRONOME_VOLUME_STORAGE));
+      if (Number.isFinite(storedVolume) && storedVolume >= 0) {
+        Metronome.volume = Math.max(0, Math.min(1, storedVolume));
+      }
+    } catch (error) {
+      /* storage may be unavailable */
+    }
+    updateMetronomeUi();
+    ensureMetronomeSample();
 
     // The guitar bank (manifest + SFZ, no samples yet) loads in the background.
     GuitarSampler.ensure().catch((error) => setTimelineStatus(error.message, true));
