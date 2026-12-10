@@ -49,6 +49,9 @@ _TICKS_PER_BEAT = 960
 #: bass); anything outside the six chart strings falls back to a pitch-based
 #: placement.
 _CHART_STRINGS = 6
+#: Duration of a placeholder beat slot (``-1``) that carries no rhythm of its
+#: own. One quarter note keeps the cursor moving; real files leave no gaps.
+_DEFAULT_BEAT_BEATS = 1.0
 #: GP5 stores one quarter note as 960 ticks (PyGuitarPro ``Duration.quarterTime``).
 _GP5_QUARTER_TICKS = 960.0
 
@@ -194,25 +197,31 @@ def _merge_tie_destination(
     """Extend the attack a tie continues and report whether it was found.
 
     A tie is not a note of its own: Guitar Pro sounds one attack over both
-    written note values.  The origin is the latest note with the same string
-    and sounding pitch that **ends exactly** where the destination starts;
-    matching on string and pitch alone would stretch an unrelated earlier
-    attack and swallow the note between them.
+    written note values.  The origin is the latest earlier note with the same
+    string and sounding pitch — **contiguity is not required**: a sustained
+    note is re-written as a tie destination every time the chord around it
+    changes (``02 SHREZZERS Mystery 666.gp4`` holds D10 across 4.0-8.0 with tie
+    heads at 6.0, 6.5, 7.0, 7.5, 7.75 while other strings play in between).  The
+    origin is stretched to the end of the destination, so its duration covers
+    the gap instead of the gap becoming a second attack.
 
-    The whole note list is searched, because a chord or a second voice can
-    push the origin far past the last few entries.  ``False`` means the file
-    stores a tie whose origin was not imported (another voice or track): the
-    caller keeps the note as a normal attack instead of dropping it.
+    The whole note list is searched (a chord can push the origin past the last
+    few entries), and the caller passes one voice only: a tie never continues a
+    note of the other voice.  ``False`` means no such attack exists in this
+    voice (another voice or track owns it): the caller keeps the note as a
+    normal attack instead of dropping it.
     """
     for origin in reversed(notes):
         if origin.string != destination.string:
             continue
         if origin.midi_note != destination.midi_note:
             continue
-        origin_end = origin.start_beat + origin.duration_beats
-        if abs(origin_end - destination.start_beat) > _BEAT_EPSILON:
+        if origin.start_beat >= destination.start_beat - _BEAT_EPSILON:
             continue
-        origin.duration_beats += destination.duration_beats
+        end = destination.start_beat + destination.duration_beats
+        origin.duration_beats = max(
+            origin.duration_beats, end - origin.start_beat
+        )
         return True
     return False
 
@@ -221,10 +230,11 @@ def _resolve_ties(notes: list[GuitarProNote]) -> list[GuitarProNote]:
     """Merge every tie destination into the attack it continues.
 
     Ties are resolved after the whole track is read, in start order: a tie
-    destination and its origin can live in different voices (or staves), and
-    the notes are read voice by voice, so the origin is not necessarily the
-    previous entry.  A destination with no contiguous origin stays a normal
-    attack instead of disappearing.
+    destination is looked up over the *earlier* notes of the same voice, so a
+    sustained note re-written several bars later still finds its attack.  A
+    destination with no earlier attack of that string and pitch stays a normal
+    attack instead of disappearing; the caller passes one voice at a time, so a
+    tie can never extend the other voice's note.
     """
     ordered = sorted(notes, key=lambda note: (note.start_beat, note.string or 0))
     merged: list[GuitarProNote] = []
@@ -300,8 +310,12 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
     except (TypeError, ValueError):
         document.capo = 0
 
+    #: Notes per voice slot. GP5 lays the two voices of a measure over the same
+    #: bar, and a tie continues a note of *its own* voice: resolving per slot
+    #: keeps a voice-2 tie from stretching a voice-1 attack of the same pitch.
+    voice_notes: dict[int, list[GuitarProNote]] = {}
     for measure in getattr(track, "measures", []) or []:
-        for voice in getattr(measure, "voices", []) or []:
+        for voice_index, voice in enumerate(getattr(measure, "voices", []) or []):
             for beat in getattr(voice, "beats", []) or []:
                 start_tick = getattr(beat, "start", None)
                 duration = getattr(beat, "duration", None)
@@ -317,22 +331,24 @@ def _parse_legacy_guitar_pro(data: bytes) -> GuitarProDocument:
                 duration_beats = duration_ticks / _GP5_QUARTER_TICKS
 
                 for note in getattr(beat, "notes", []) or []:
-                    # A tie continues the previous attack: it is collected as a
-                    # destination and merged after every voice is read.
+                    # A tie continues the previous attack of the same voice: it
+                    # is collected as a destination and merged after the whole
+                    # track is read (a tie can cross the bar line).
                     if _legacy_note_type_name(note) == "tie":
                         tied = _legacy_tie_to_model(
                             note, start_beat, duration_beats
                         )
                         if tied is not None:
                             tied.raw_tie = True
-                            document.notes.append(tied)
+                            voice_notes.setdefault(voice_index, []).append(tied)
                         continue
 
                     parsed = _legacy_note_to_model(note, start_beat, duration_beats)
                     if parsed is not None:
-                        document.notes.append(parsed)
+                        voice_notes.setdefault(voice_index, []).append(parsed)
 
-    document.notes = _resolve_ties(document.notes)
+    for voice_index in sorted(voice_notes):
+        document.notes.extend(_resolve_ties(voice_notes[voice_index]))
     _resolve_techniques(document.notes)
     document.notes.sort(key=lambda note: (note.start_beat, note.midi_note))
     return document
@@ -1011,10 +1027,14 @@ class _GpifReader:
     def _read_track(
         self, track_index: int, track: ElementTree.Element
     ) -> tuple[list[GuitarProNote], list[int], int]:
-        result: list[GuitarProNote] = []
         tuning: list[int] = []
         capo = 0
         staves = track.findall("Staves/Staff")
+        #: Notes per voice slot (0 = first voice, 1 = second). Voices are
+        #: independent layers, so a tie is resolved inside its own voice and can
+        #: never swallow an attack of the other one, even when both play the
+        #: same string and pitch.
+        voice_notes: dict[int, list[GuitarProNote]] = {}
         #: ``(master_index, bar_id)`` already read for this track. Two staves
         #: can reference the same bar (a doubled/tab view of one part); reading
         #: it twice would emit every note twice.
@@ -1045,16 +1065,20 @@ class _GpifReader:
                 # bar, not a sequence: both start at the bar line, so each one
                 # gets its own cursor. Reading only the first voice silently
                 # dropped every note that lives in the second one.
-                for voice_id in voice_ids:
+                for slot, voice_id in enumerate(voice_ids):
                     voice = self.voices.get(voice_id)
                     if voice is None:
                         continue
                     self._read_voice(
-                        voice, master_index, staff_tuning, result
+                        voice,
+                        master_index,
+                        staff_tuning,
+                        voice_notes.setdefault(slot, []),
                     )
-        # Ties are resolved once every voice and staff of the track is read,
-        # so a destination can find an origin that lives in another layer.
-        return _resolve_ties(result), tuning, capo
+        result: list[GuitarProNote] = []
+        for slot in sorted(voice_notes):
+            result.extend(_resolve_ties(voice_notes[slot]))
+        return result, tuning, capo
 
     def _read_voice(
         self,
@@ -1063,18 +1087,25 @@ class _GpifReader:
         staff_tuning: list[int],
         result: list[GuitarProNote],
     ) -> None:
-        """Read one voice of a bar into ``result`` (shared across voices)."""
+        """Read one voice of a bar into ``result`` (one voice only)."""
         beat_ids = _split_ids(voice.findtext("Beats") or "")
         cursor = self.master_starts[master_index]
+        #: Duration of the last real beat of this voice. A placeholder slot has
+        #: no rhythm of its own, so it re-uses it: the cursor must always move,
+        #: otherwise every later note of the voice shifts left and lands on top
+        #: of the other voice's notes.
+        last_duration = 0.0
         for beat_id in beat_ids:
             beat = self.beats.get(beat_id)
-            if beat is None:
+            if beat_id in ("", "-1") or beat is None:
+                cursor += last_duration or _DEFAULT_BEAT_BEATS
                 continue
             rhythm_node = beat.find("Rhythm")
             rhythm_id = rhythm_node.get("ref") if rhythm_node is not None else None
             duration = self.rhythms.get(rhythm_id or "", 1.0)
             if duration <= 0.0:
                 duration = 1.0
+            last_duration = duration
 
             # A grace beat is an ornament, not a time slot: the beat carries
             # ``<GraceNotes>BeforeBeat</GraceNotes>`` and its rhythm does not

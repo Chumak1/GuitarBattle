@@ -37,6 +37,7 @@ def _note(
     midi: int | None = None,
     grace: bool = False,
     tie: bool = False,
+    properties: str = "",
 ) -> str:
     """One ``<Note>``; ``string`` is the **file** string (0 = lowest)."""
     midi = _TUNING_LOW_TO_HIGH[string] + fret if midi is None else midi
@@ -46,12 +47,17 @@ def _note(
     ]
     if midi is not None:
         parts.insert(0, f'<Property name="Midi"><Number>{midi}</Number></Property>')
-    properties = "".join(parts)
+    properties = "".join(parts) + properties
     tie_node = '<Tie destination="true" />' if tie else ""
     return (
         f'<Note id="{index}"><Properties>{properties}</Properties>'
         f"{tie_node}</Note>"
     )
+
+
+def _slide(flags: int) -> str:
+    """GPIF ``Slide`` property as Guitar Pro writes it (no ``<Enable/>``)."""
+    return f'<Property name="Slide"><Flags>{flags}</Flags></Property>'
 
 
 def _beat(index: int, note_ids: list[int], *, rhythm: int = 0, grace: str = "") -> str:
@@ -88,6 +94,32 @@ def _staff(tuning: str = "40 45 50 55 59 64") -> str:
     )
 
 
+def _rhythm(
+    identifier: int,
+    value: str,
+    *,
+    dots: int = 0,
+    tuplet: tuple[int, int] | None = None,
+) -> str:
+    """One ``<Rhythm>``; ``dots``/``tuplet`` are the GPIF notation extras."""
+    parts = [f'<Rhythm id="{identifier}"><NoteValue>{value}</NoteValue>']
+    if dots:
+        parts.append(f'<AugmentationDot count="{dots}" />')
+    if tuplet is not None:
+        numerator, denominator = tuplet
+        parts.append(f'<PrimaryTuplet num="{numerator}" den="{denominator}" />')
+    parts.append("</Rhythm>")
+    return "".join(parts)
+
+
+_DEFAULT_RHYTHMS = [
+    _rhythm(0, "Quarter"),
+    _rhythm(1, "Half"),
+    _rhythm(2, "16th"),
+    _rhythm(3, "Whole"),
+]
+
+
 def _score(
     *,
     notes: list[str],
@@ -96,6 +128,7 @@ def _score(
     bars: list[str],
     master_bars: list[str],
     staves: list[str] | None = None,
+    rhythms: list[str] | None = None,
 ) -> bytes:
     staves = staves or [_staff()]
     xml = (
@@ -111,11 +144,7 @@ def _score(
         f"<Voices>{''.join(voices)}</Voices>"
         f"<Beats>{''.join(beats)}</Beats>"
         f"<Notes>{''.join(notes)}</Notes>"
-        "<Rhythms>"
-        '<Rhythm id="0"><NoteValue>Quarter</NoteValue></Rhythm>'
-        '<Rhythm id="1"><NoteValue>Half</NoteValue></Rhythm>'
-        '<Rhythm id="2"><NoteValue>16th</NoteValue></Rhythm>'
-        "</Rhythms>"
+        f"<Rhythms>{''.join(rhythms or _DEFAULT_RHYTHMS)}</Rhythms>"
         "</GPIF>"
     )
     buffer = io.BytesIO()
@@ -153,17 +182,22 @@ def test_both_voices_of_a_bar_are_imported_overlaid():
     assert document.notes[[n.string for n in document.notes].index(1)].duration_beats == 2.0
 
 
-def test_tie_destination_in_the_first_voice_merges_with_a_second_voice_origin():
-    """The origin lives in voice 2: the tie must merge, not add an attack."""
+def test_a_tie_never_merges_across_voices(db_client=None):
+    """Voices are independent layers: a tie only continues its own voice.
+
+    GP keeps the two voices of a bar separate, so a ``tie`` destination in
+    voice 1 must never stretch a voice-2 note of the same string and pitch —
+    that used to swallow the other voice's attack and leave a hole in the riff.
+    """
     score = _score(
         notes=[
-            _note(0, string=5, fret=5),                      # origin, voice 2
-            _note(1, string=5, fret=5, tie=True),            # destination, voice 1
+            _note(0, string=5, fret=5),            # voice 2: its own attack
+            _note(1, string=5, fret=5, tie=True),  # voice 1: a tie with no origin
         ],
         beats=[
             _beat(0, []),                 # voice 1: quarter rest on the bar line
             _beat(1, [1]),                # voice 1: the tie destination at beat 1
-            _beat(2, [0]),                # voice 2: the origin at beat 0
+            _beat(2, [0]),                # voice 2: an unrelated attack at beat 0
         ],
         voices=[_voice(0, [0, 1]), _voice(1, [2])],
         bars=[_bar(0, [0, 1])],
@@ -171,10 +205,34 @@ def test_tie_destination_in_the_first_voice_merges_with_a_second_voice_origin():
     )
 
     document = parse_guitar_pro_document(score, "tie-voice.gp")
+    # Both notes survive: the voice-2 attack keeps its duration and the
+    # orphaned tie destination becomes a normal attack of voice 1.
+    assert len(document.notes) == 2
+    by_voice = sorted(
+        (note.start_beat, note.duration_beats) for note in document.notes
+    )
+    assert by_voice == [(0.0, 1.0), (1.0, 1.0)]
+    assert all(not note.raw_tie for note in document.notes)
+
+
+def test_tie_across_the_bar_line_merges_within_the_voice():
+    """The common case: a note held over the bar line, same voice."""
+    score = _score(
+        notes=[
+            _note(0, string=5, fret=3),
+            _note(1, string=5, fret=3, tie=True),
+        ],
+        beats=[_beat(0, [0], rhythm=3), _beat(1, [1], rhythm=3)],
+        voices=[_voice(0, [0]), _voice(1, [1])],
+        bars=[_bar(0, [0]), _bar(1, [1])],
+        master_bars=[_master_bar([0]), _master_bar([1])],
+        staves=[_staff(), _staff()],
+    )
+
+    document = parse_guitar_pro_document(score, "tie-barline.gp")
     assert len(document.notes) == 1
-    note = document.notes[0]
-    assert note.start_beat == pytest.approx(0.0)
-    assert note.duration_beats == pytest.approx(2.0)
+    assert document.notes[0].start_beat == pytest.approx(0.0)
+    assert document.notes[0].duration_beats == pytest.approx(8.0)
 
 
 # ---------------------------------------------------------------------------
@@ -290,3 +348,163 @@ def test_string_index_is_inverted_and_pitch_falls_back_to_the_tuning():
     assert (low.string, low.fret, low.midi_note) == (5, 2, 42)
     assert (high.string, high.fret, high.midi_note) == (0, 3, 67)
     assert document.tuning == [64, 59, 55, 50, 45, 40]
+
+
+# ---------------------------------------------------------------------------
+# The reported "Mystery 666" bar: 16th dyads, a tied bass note, dotted and
+# triplet rhythms, an empty beat slot and a slide out of a held note.
+# ---------------------------------------------------------------------------
+_RHYTHMS = [
+    _rhythm(0, "Quarter"),
+    _rhythm(1, "Half"),
+    _rhythm(2, "16th"),
+    _rhythm(3, "Whole"),
+    _rhythm(4, "16th", dots=1),              # dotted 16th = 0.375
+    _rhythm(5, "16th", tuplet=(3, 2)),       # 16th triplet  = 1/6
+]
+
+
+def test_bar_two_of_the_report_is_reproduced_note_for_note():
+    """Bar 2 = beats 4-8: G9/G8 upper dyads over a tied D10, then G0.
+
+    The riff is written as 16th notes in two voices. The upper voice attacks
+    every sixteenth (G9, G8, G0, G9...), the lower voice strikes D10 on the bar
+    line and holds it with ties. Simultaneous notes must stay simultaneous and
+    the tie must give one long D10 instead of a second attack.
+    """
+    score = _score(
+        notes=[
+            _note(0, string=3, fret=9),   # G9  (file string 3 = the G string)
+            _note(1, string=3, fret=8),   # G8
+            _note(2, string=3, fret=0),   # G0
+            _note(3, string=3, fret=9),   # G9
+            _note(4, string=0, fret=10),  # D10 (the dropped low string)
+            _note(5, string=0, fret=10, tie=True),
+            _note(6, string=0, fret=10, tie=True),
+            _note(7, string=0, fret=10, tie=True),
+        ],
+        beats=[
+            # Bars 0-1 are the empty intro (bar 1 has no notes at all).
+            _beat(0, []),
+            # Bar 2: upper voice, four 16ths.
+            _beat(1, [0], rhythm=2),
+            _beat(2, [1], rhythm=2),
+            _beat(3, [2], rhythm=2),
+            _beat(4, [3], rhythm=2),
+            # Bar 2: lower voice, D10 struck once and held with ties.
+            _beat(5, [4], rhythm=2),
+            _beat(6, [5], rhythm=2),
+            _beat(7, [6], rhythm=2),
+            _beat(8, [7], rhythm=2),
+        ],
+        voices=[_voice(0, [0]), _voice(1, [1, 2, 3, 4]), _voice(2, [5, 6, 7, 8])],
+        bars=[_bar(0, [0]), _bar(1, [1, 2])],
+        master_bars=[_master_bar([0]), _master_bar([1])],
+        rhythms=_RHYTHMS,
+    )
+
+    document = parse_guitar_pro_document(score, "bar2.gp")
+    rows = sorted(
+        (round(note.start_beat, 3), note.string, note.fret,
+         round(note.duration_beats, 3))
+        for note in document.notes
+    )
+    assert rows == [
+        (4.0, 2, 9, 0.25),    # G9  ┐ dyad on the bar line
+        (4.0, 5, 10, 1.0),    # D10 ┘ held through the tied sixteenths
+        (4.25, 2, 8, 0.25),   # G8
+        (4.5, 2, 0, 0.25),    # G0
+        (4.75, 2, 9, 0.25),   # G9
+    ]
+
+
+def test_dotted_and_triplet_rhythms_keep_their_time():
+    """A dotted 16th is 0.375 and a 16th triplet is 1/6, not 0.25."""
+    score = _score(
+        notes=[
+            _note(0, string=5, fret=5),
+            _note(1, string=5, fret=7),
+        ],
+        beats=[_beat(0, [0], rhythm=4), _beat(1, [1], rhythm=5)],
+        voices=[_voice(0, [0, 1])],
+        bars=[_bar(0, [0])],
+        master_bars=[_master_bar([0])],
+        rhythms=_RHYTHMS,
+    )
+
+    document = parse_guitar_pro_document(score, "rhythms.gp")
+    first, second = sorted(document.notes, key=lambda note: note.start_beat)
+    assert first.start_beat == pytest.approx(0.0)
+    assert first.duration_beats == pytest.approx(0.375)
+    assert second.start_beat == pytest.approx(0.375)
+    assert second.duration_beats == pytest.approx(1 / 6)
+
+
+def test_placeholder_beat_slot_advances_the_voice():
+    """A ``-1`` slot keeps one entry per beat: the next note must not shift left."""
+    score = _score(
+        notes=[
+            _note(0, string=5, fret=5),
+            _note(1, string=5, fret=7),
+        ],
+        beats=[_beat(0, [0]), _beat(1, [1])],
+        voices=[_voice(0, [0, -1, 1])],
+        bars=[_bar(0, [0])],
+        master_bars=[_master_bar([0])],
+        rhythms=_RHYTHMS,
+    )
+
+    document = parse_guitar_pro_document(score, "gap.gp")
+    starts = sorted(note.start_beat for note in document.notes)
+    # The placeholder re-uses the previous quarter note: beat 1 for the second
+    # note instead of 0 (which would put it on top of the first one).
+    assert starts == pytest.approx([0.0, 2.0])
+
+
+def test_slide_out_of_a_held_note_targets_the_next_note():
+    """``(7)/9``: a slide whose source is a long held note.
+
+    The source is whole-note long, so the destination starts *inside* its
+    duration; the slide must still connect the two note heads on one string.
+    """
+    score = _score(
+        notes=[
+            _note(0, string=2, fret=7, properties=_slide(1)),
+            _note(1, string=2, fret=9),
+        ],
+        beats=[_beat(0, [0], rhythm=1), _beat(1, [1], rhythm=1)],
+        voices=[_voice(0, [0, 1])],
+        bars=[_bar(0, [0])],
+        master_bars=[_master_bar([0])],
+        rhythms=_RHYTHMS,
+    )
+
+    document = parse_guitar_pro_document(score, "slide-held.gp")
+    source, target = sorted(document.notes, key=lambda note: note.start_beat)
+    assert source.technique == "slide"
+    assert source.slide_target_fret == 9
+    assert source.slide_direction == "up"
+    assert source.slide_semitones == pytest.approx(2.0)
+    assert target.technique == "none"
+
+
+def test_held_note_does_not_stop_a_slide_into_the_next_note():
+    """An ``into*`` marker on a note that starts inside a tied source."""
+    score = _score(
+        notes=[
+            _note(0, string=2, fret=7),                 # held source
+            _note(1, string=2, fret=9, properties=_slide(16)),
+        ],
+        beats=[_beat(0, [0], rhythm=1), _beat(1, [1], rhythm=1)],
+        voices=[_voice(0, [0, 1])],
+        bars=[_bar(0, [0])],
+        master_bars=[_master_bar([0])],
+        rhythms=_RHYTHMS,
+    )
+
+    document = parse_guitar_pro_document(score, "slide-into-held.gp")
+    source, target = sorted(document.notes, key=lambda note: note.start_beat)
+    assert source.technique == "slide"
+    assert source.slide_target_fret == 9
+    assert target.technique == "none"
+

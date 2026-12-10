@@ -330,21 +330,40 @@ def test_tie_extends_the_contiguous_origin():
     assert notes[0].duration_beats == pytest.approx(2.0)
 
 
-def test_tie_without_a_contiguous_origin_keeps_the_note():
-    """The same pitch earlier in the bar is not the tie origin."""
+def test_tie_spans_a_gap_and_extends_the_origin():
+    """A tie head is re-written whenever the chord changes, so it may be far.
+
+    ``02 SHREZZERS Mystery 666.gp4`` holds D10 from beat 4.0 to 8.0 with tie
+    heads at 6.0/6.5/7.0/7.5/7.75 while other strings play in between; the
+    origin must cover the gap instead of the tie becoming a second attack.
+    """
     data = _build_gpif(
         bars=[[(0, [0]), (0, [1]), (0, [2])]],
         notes=[
             _note(0, 0),
             _note(0, 5),
-            _note(0, 0, tie=True),  # starts at beat 2, the origin ends at 1
+            _note(0, 0, tie=True),  # tie head at beat 2, two beats after the attack
         ],
     )
 
     notes = _strings_notes(_parse_gpif(data))
-    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0, 2.0])
+    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0])
+    # 0.0 -> 2.0 + 1.0: the origin is stretched over the gap.
+    assert notes[0].duration_beats == pytest.approx(3.0)
+    # The other string is untouched.
+    assert notes[1].duration_beats == pytest.approx(1.0)
+
+
+def test_a_tie_head_never_extends_a_later_note():
+    """The origin must start before the tie head, otherwise it is an orphan."""
+    data = _build_gpif(
+        bars=[[(0, [0]), (0, [1])]],
+        notes=[_note(0, 0, tie=True), _note(0, 0)],
+    )
+
+    notes = _strings_notes(_parse_gpif(data))
+    assert [note.start_beat for note in notes] == pytest.approx([0.0, 1.0])
     assert notes[0].duration_beats == pytest.approx(1.0)
-    assert notes[2].duration_beats == pytest.approx(1.0)
 
 
 def test_tie_without_any_origin_is_kept_as_an_attack():
