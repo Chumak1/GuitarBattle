@@ -593,6 +593,88 @@ def test_public_chart_is_served_with_the_detail(db_client, db_session, admin_use
     assert len(chart.json()["notes"]) == 1
 
 
+def test_public_chart_repairs_a_single_string_midi_chart(
+    db_client, db_session, admin_user
+):
+    """The client downloads the repaired chart, without opening the editor.
+
+    The desktop client trusts a MIDI chart's strings unless every note sits on
+    string 0; the player endpoint therefore heals an old seed on the first
+    download and stores it once.
+    """
+    from app.models.song import Song
+    from app.services.song_chart import store_chart
+
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    model = db_session.get(Song, uuid.UUID(song["id"]))
+    broken = {
+        "format": "ffchart",
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "notes": [
+            {"string": 0, "fret": fret, "start_beat": beat, "duration_beats": 0.5}
+            for beat, fret in enumerate((0, 2, 6, 8, 12, 4, 7))
+        ],
+    }
+    store_chart(db_session, model, broken, source="midi")
+    db_session.commit()
+    helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])
+
+    first = db_client.get(f"{helpers.API}/songs/{song['slug']}/chart")
+    assert first.status_code == 200, first.text
+    payload = first.json()
+    notes = payload["notes"]
+    assert len(notes) == 7
+    assert len({note["string"] for note in notes}) > 1
+    tuning = payload["tuning"]
+    assert sorted(tuning[note["string"]] + note["fret"] for note in notes) == sorted(
+        64 + fret for fret in (0, 2, 6, 8, 12, 4, 7)
+    )
+
+    second = db_client.get(f"{helpers.API}/songs/{song['slug']}/chart")
+    assert second.status_code == 200
+    assert second.json() == payload
+    # The repair was stored once: the chart revision did not move again.
+    admin = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()
+    assert admin["revision"] == 2
+
+
+def test_public_chart_leaves_a_guitar_pro_chart_alone(
+    db_client, db_session, admin_user
+):
+    """Only ``source == "midi"`` charts are re-fingered."""
+    from app.models.song import Song
+    from app.services.song_chart import store_chart
+
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    model = db_session.get(Song, uuid.UUID(song["id"]))
+    chart = {
+        "format": "ffchart",
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "tempo": 120,
+        "time_signature": [4, 4],
+        # A written position on the high string is the file's own data.
+        "notes": [
+            {"string": 0, "fret": 3, "start_beat": 0, "duration_beats": 1},
+            {"string": 0, "fret": 5, "start_beat": 1, "duration_beats": 1},
+        ],
+    }
+    store_chart(db_session, model, chart, source="guitar_pro")
+    db_session.commit()
+    helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])
+
+    public = db_client.get(f"{helpers.API}/songs/{song['slug']}/chart").json()
+    assert [note["string"] for note in public["notes"]] == [0, 0]
+    admin = db_client.get(
+        _chart_url(song["id"]), headers=_admin_headers(admin_user)
+    ).json()
+    assert [note["string"] for note in admin["chart"]["notes"]] == [0, 0]
+    assert admin["revision"] == 1
+
+
 def test_draft_chart_is_hidden_from_the_public_endpoint(
     db_client, db_session, admin_user
 ):
@@ -612,8 +694,6 @@ def test_draft_chart_is_hidden_from_the_public_endpoint(
         ).status_code
         == 200
     )
-
-
 def test_song_without_chart_has_no_chart_url(db_client, db_session, admin_user):
     song = helpers.create_song(db_client, _admin_headers(admin_user))
     helpers.publish_song(db_client, _admin_headers(admin_user), song["id"])

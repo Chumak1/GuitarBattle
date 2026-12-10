@@ -25,6 +25,7 @@ from app.services.song_access import (
     song_catalogue_clause,
     song_is_visible,
 )
+from app.services.song_chart import repair_stored_midi_chart
 from app.services.song_assets import (
     ASSET_ROLES,
     PREVIEW_ROLE,
@@ -269,6 +270,10 @@ def get_song_chart(
     song is invisible to everybody, and anything else answers **404** (never
     403). A song without a chart also answers 404 ``Chart not found``; the
     client then falls back to the MIDI parsing it has always used.
+
+    An old MIDI-seeded chart whose notes all sit on the high string is repaired
+    on the first read (the client ignores such strings and would show one row),
+    then stored, so the game sees the same fingering as the editor.
     """
     song = db.scalar(
         select(Song).where(
@@ -283,6 +288,7 @@ def get_song_chart(
     if chart is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chart not found")
 
+    chart = repair_stored_midi_chart(db, song, chart)
     return ChartDocument.model_validate(chart.data)
 
 

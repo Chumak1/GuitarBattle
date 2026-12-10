@@ -465,6 +465,34 @@ def chart_from_document(document: GuitarProDocument, *, source: str) -> dict:
     return ChartDocument.model_validate(payload).model_dump()
 
 
+def repair_stored_midi_chart(db: Session, song: Song, record: SongChart) -> SongChart:
+    """Re-finger an old all-on-one-string MIDI chart once, on first read.
+
+    A chart seeded before the pitch mapping exists has every note on the high
+    string; the client then ignores the stored strings and falls back to a
+    single row.  The positions are rebuilt from the stored pitches with the same
+    fingering the seed uses and stored once, so every reader (admin editor and
+    the client) sees the repaired chart.  A chart that is already spread, or a
+    Guitar Pro chart, is returned untouched — the write is idempotent.
+    """
+    if record.source != SOURCE_MIDI or not midi_chart_is_unplaced(record.data):
+        return record
+    repaired = reposition_midi_chart(record.data)
+    if (repaired.get("notes") or []) == (record.data.get("notes") or []):
+        return record
+    try:
+        updated = store_chart(db, song, repaired, source=SOURCE_MIDI)
+        db.commit()
+    except OSError:
+        # A read must not fail because the regenerated MIDI cannot be written;
+        # the stored chart is still served and the next read retries.
+        db.rollback()
+        return record
+    db.refresh(updated)
+    db.refresh(song)
+    return updated
+
+
 def chart_from_midi(
     parsed: dict,
     *,
