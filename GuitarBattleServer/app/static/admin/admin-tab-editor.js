@@ -1949,6 +1949,8 @@
       setTimelineStatus("готовим аудио…");
       const ctx = audioContext();
       await ensureTimelineAudio();
+      // The waveform appears as soon as the first decode finished.
+      drawTimeline();
       const withGuitar = Boolean(el.tlGuitar && el.tlGuitar.checked);
       if (withGuitar) {
         await GuitarSampler.ensure();
@@ -2010,6 +2012,8 @@
       el.play.classList.remove("active");
       return;
     }
+    // One transport at a time: the guitar-only button replaces timeline audio.
+    if (state.timeline.transport) stopAllAudio();
     el.play.disabled = true;
     try {
       await GuitarSampler.ensure();
