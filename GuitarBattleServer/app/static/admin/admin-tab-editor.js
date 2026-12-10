@@ -171,6 +171,10 @@
               </div>
               <div class="tab-editor-group ms-auto">
                 <span class="small text-secondary" id="tabEditorStats"></span>
+                <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorPreview"
+                        title="Слушать Preview Song (если загружен)">
+                  <i class="bi bi-play-fill"></i>
+                </button>
                 <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorZoomOut" title="Уменьшить">−</button>
                 <button type="button" class="btn btn-outline-light btn-sm" id="tabEditorZoomIn" title="Увеличить">+</button>
                 <button type="button" class="btn btn-warning btn-sm" id="tabEditorSave">
@@ -182,7 +186,8 @@
             <div class="tab-editor-hint small text-secondary">
               Клик по строке — добавить ноту, перетаскивание ноты — сдвинуть по сетке
               1/16. Клик по ноте — выбрать. Dead note (X) звучит в бэкенге, но не
-              участвует в скоринге.
+              участвует в скоринге. Звук здесь — Preview MP3 песни (если загружен);
+              браузерного сэмплера банка гитары пока нет.
             </div>
 
             <div class="tab-editor-scroll" id="tabEditorScroll">
@@ -211,6 +216,7 @@
       string: byId("tabEditorString"),
       deleteButton: byId("tabEditorDelete"),
       stats: byId("tabEditorStats"),
+      preview: byId("tabEditorPreview"),
       zoomIn: byId("tabEditorZoomIn"),
       zoomOut: byId("tabEditorZoomOut"),
       save: byId("tabEditorSave"),
@@ -271,6 +277,7 @@
     el.deleteButton.addEventListener("click", () => deleteSelected());
     el.zoomIn.addEventListener("click", () => setZoom(1.2));
     el.zoomOut.addEventListener("click", () => setZoom(1 / 1.2));
+    el.preview.addEventListener("click", () => togglePreview());
 
     el.svg.addEventListener("pointerdown", onPointerDown);
     el.svg.addEventListener("pointermove", onPointerMove);
@@ -278,6 +285,7 @@
     el.svg.addEventListener("pointercancel", onPointerUp);
 
     el.wrapper.addEventListener("hidden.bs.modal", () => {
+      stopPreview();
       if (state.dirty) {
         // The chart stays loaded in memory; a reopen re-fetches the saved
         // revision, so an accidental close never silently keeps edits.
@@ -766,6 +774,65 @@
     state.selectedId = null;
     markDirty();
     render();
+  }
+
+  // -------------------------------------------------------------------------
+  // Preview audio
+  // -------------------------------------------------------------------------
+  // The browser has no sampler for the in-app guitar sample bank yet, so the
+  // editor plays the song's existing Preview MP3 (uploaded in "Файлы"). The
+  // admin download route needs the Bearer token, hence the blob.
+  let previewAudio = null;
+  let previewObjectUrl = "";
+
+  function stopPreview() {
+    if (previewAudio) {
+      previewAudio.pause();
+      previewAudio = null;
+    }
+    if (previewObjectUrl) {
+      URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = "";
+    }
+    if (state.elements.preview) {
+      state.elements.preview.classList.remove("active");
+      state.elements.preview.innerHTML = '<i class="bi bi-play-fill"></i>';
+    }
+  }
+
+  async function togglePreview() {
+    if (state.busy) return;
+    const el = state.elements;
+    if (previewAudio) {
+      stopPreview();
+      return;
+    }
+
+    try {
+      const detail = await api(`/admin/songs/${state.songId}`);
+      if (!detail.ok) return;
+      const body = await detail.json();
+      const url = body.preview_url;
+      if (!url) {
+        el.alert.textContent = "Preview Song не загружен: добавьте его в „Файлах“ песни.";
+        el.alert.hidden = false;
+        return;
+      }
+      const response = await fetch(url, { headers: authHeaders() });
+      if (!response.ok) {
+        throw new Error(`Не удалось загрузить Preview (${response.status})`);
+      }
+      previewObjectUrl = URL.createObjectURL(await response.blob());
+      previewAudio = new Audio(previewObjectUrl);
+      previewAudio.addEventListener("ended", stopPreview, { once: true });
+      await previewAudio.play();
+      el.preview.classList.add("active");
+      el.preview.innerHTML = '<i class="bi bi-stop-fill"></i>';
+    } catch (error) {
+      el.alert.textContent = error.message;
+      el.alert.hidden = false;
+      stopPreview();
+    }
   }
 
   // -------------------------------------------------------------------------

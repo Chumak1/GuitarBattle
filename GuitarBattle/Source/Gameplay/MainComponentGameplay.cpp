@@ -166,6 +166,9 @@ void MainComponent::applyTempoPercent(double percent)
     bpmLabel.setText(juce::String(static_cast<int>(std::round(newBpm))),
                      juce::dontSendNotification);
     tablatureComponent.setBpm(newBpm);
+
+    appendAudioDebugLog("TEMPO direct " + juce::String(percent, 1)
+                        + "% bpm=" + juce::String(newBpm, 1));
 }
 
 void MainComponent::beginManagedTempoChange(double percent)
@@ -188,6 +191,12 @@ void MainComponent::beginManagedTempoChange(double percent)
         pendingTempoSample = audioSampleCounter.load(std::memory_order_relaxed);
         pendingTempoBeat = getSongBeatForSample(pendingTempoSample);
     }
+
+    appendAudioDebugLog("TEMPO begin " + juce::String(percent, 1)
+                        + "% paused=" + juce::String(tempoResumeState == GameState::Paused ? 1 : 0)
+                        + " beat=" + juce::String(pendingTempoBeat, 3)
+                        + " practice=" + juce::String(practiceActive.load(std::memory_order_relaxed) ? 1 : 0)
+                        + " hold=" + juce::String(practiceHoldActive.load(std::memory_order_acquire) ? 1 : 0));
 
     // Freeze the whole transport before the heavy re-render starts: the player
     // must see a stable "preparing tempo" card, not a frozen window.
@@ -284,10 +293,24 @@ void MainComponent::finishManagedTempoChange()
         metronome.resumeAtBeat(now, pendingTempoBeat);
 
         tablatureComponent.setPlayheadBeat(pendingTempoBeat);
-        tablatureComponent.setPlayheadRunning(true);
+
+        // A practice hold survives a tempo change: the transport is already
+        // frozen on the target note, so only the tempo of the next segment
+        // changes. The tablature must stay frozen and the same target must
+        // keep waiting; the audio callback keeps the stems silent because
+        // practiceHoldActive is still set.
+        const bool practiceHeld =
+            practiceHoldActive.load(std::memory_order_acquire);
+
+        tablatureComponent.setPlayheadRunning(! practiceHeld);
 
         gameState = GameState::Playing;
-        hitLabel.setText("READY", juce::dontSendNotification);
+        hitLabel.setText(practiceHeld ? "PLAY THE HIGHLIGHTED NOTE" : "READY",
+                         juce::dontSendNotification);
+
+        appendAudioDebugLog("TEMPO done " + juce::String(pendingTempoPercent, 1)
+                            + "% practiceHold=" + juce::String(practiceHeld ? 1 : 0)
+                            + " beat=" + juce::String(pendingTempoBeat, 3));
     }
     else
     {
@@ -295,6 +318,9 @@ void MainComponent::finishManagedTempoChange()
         gameState = GameState::Paused;
         tablatureComponent.setPlayheadRunning(false);
         hitLabel.setText("PAUSED", juce::dontSendNotification);
+
+        appendAudioDebugLog("TEMPO done " + juce::String(pendingTempoPercent, 1)
+                            + "% paused beat=" + juce::String(pendingTempoBeat, 3));
     }
 
     bpmLabel.setText(juce::String(static_cast<int>(std::round(newBpm))),
