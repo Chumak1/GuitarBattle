@@ -679,8 +679,11 @@
               <div class="col-12 col-lg-5 d-flex flex-wrap gap-2 align-items-center justify-content-lg-end">
                 <span id="campaignEditStatus" class="badge-soft badge-draft">Черновик</span>
                 <span id="campaignEditAccessCount" class="badge-soft badge-empty">Доступ: 0</span>
+                <span id="campaignEditPublishedCount" class="badge-soft badge-empty">Опубликовано: 0</span>
               </div>
             </div>
+
+            <div id="campaignVisibilityWarning" class="alert alert-warning py-2 small" role="status" hidden></div>
 
             <div class="row g-3 mb-3">
               <div class="col-12 col-md-7">
@@ -769,6 +772,14 @@
             </p>
 
             <h3 class="h6 mt-3 mb-2">Этапы</h3>
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-2" hidden id="campaignSongsDirtyRow">
+              <span id="campaignSongsDirty" class="badge-soft badge-unsaved">
+                <i class="bi bi-exclamation-diamond"></i>не сохранено
+              </span>
+              <span class="form-hint mb-0">
+                Список этапов — черновик: он применится только по кнопке SAVE.
+              </span>
+            </div>
             <div class="row g-2 align-items-end mb-3">
               <div class="col-12 col-lg">
                 <label class="form-label" for="campaignSongSelect">Добавить песню</label>
@@ -794,6 +805,9 @@
               <button id="campaignDelete" class="btn btn-outline-danger" type="button">
                 <i class="bi bi-trash me-1"></i>Удалить кампанию
               </button>
+              <span id="campaignSaveHint" class="form-hint align-self-center mb-0" hidden>
+                Есть несохранённые изменения — SAVE применит их.
+              </span>
             </div>
           </div>
         </section>

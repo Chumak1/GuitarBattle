@@ -99,6 +99,10 @@ class AdminCampaignItem(CampaignItem):
     status: Literal["draft", "test", "published"] = "draft"
     access_count: int = 0
     access_users: list[AdminCampaignAccessUser] | None = None
+    #: Stages a player can actually play: the configured ones whose song is
+    #: published and not a tester-only *test* song. A tower with zero of them
+    #: is not listed by ``GET /campaigns`` at all, so the editor warns with it.
+    published_song_count: int = 0
 
 
 class CampaignAccessUpdate(BaseModel):

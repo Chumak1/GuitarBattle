@@ -158,7 +158,9 @@ Admin representation:
   "access_count": 2,
   "access_users": [
     {"id": "...", "username": "tester", "display_name": "Tester", "avatar": null}
-  ]
+  ],
+  "song_count": 3,
+  "published_song_count": 1
 }
 ```
 
@@ -166,6 +168,16 @@ Admin representation:
 (`GET /admin/campaigns/{id}`, `PATCH`, `PUT .../songs`, cover and access
 changes) and is `null` in `GET /admin/campaigns`, where only `access_count` is
 loaded (one grouped query, no N+1).
+
+`published_song_count` (additive) is the number of **stages a player would get**:
+configured stages whose song is published, not archived and not a tester-only
+test song — the same rule the public list uses. `song_count` counts every
+configured stage, so `published_song_count == 0` while `song_count > 0` means the
+tower is configured but invisible: `GET /campaigns` drops a tower without a
+single published stage, for its testers included. The admin editor uses it to
+warn ("башня скрыта") and the list row shows it as `опубликовано: N`. It is
+computed for the whole collection in one pass over the eagerly loaded rows plus
+one `test_song_ids()` query, so the list stays free of N+1 queries.
 
 ## Character unlocks
 

@@ -219,6 +219,7 @@ def serialize_campaign(
     access_count: int = 0,
     access_users: list[AdminCampaignAccessUser] | None = None,
     hidden_song_ids: Collection[UUID] = frozenset(),
+    published_song_count: int = 0,
 ) -> CampaignItem:
     """Flatten a campaign; ``published_only`` hides unpublished stages.
 
@@ -281,6 +282,8 @@ def serialize_campaign(
             "status": campaign_status(bool(campaign.is_published), count),
             "access_count": count,
             "access_users": access_users,
+            # Zero means "invisible in the game": the editor warns with it.
+            "published_song_count": int(published_song_count or 0),
         }
     return item_class(
         id=campaign.id,

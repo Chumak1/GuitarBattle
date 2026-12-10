@@ -515,6 +515,22 @@ code {
   border-color: rgba(255, 255, 255, 0.12);
 }
 
+/* Configured but invisible tower: published/test campaign without a single
+ * published stage. The public catalogue drops such a tower entirely, so the
+ * list row and the editor have to say why it is not in the game. */
+.badge-hidden {
+  color: #ffb3ad;
+  background: rgba(255, 107, 96, 0.11);
+  border-color: rgba(255, 107, 96, 0.26);
+}
+
+/* Unsaved editor state: the stage draft differs from the stored list. */
+.badge-unsaved {
+  color: #f6d37c;
+  background: rgba(243, 196, 81, 0.16);
+  border-color: rgba(243, 196, 81, 0.38);
+}
+
 .badge-midi {
   color: #a8cfff;
   background: rgba(109, 183, 255, 0.10);

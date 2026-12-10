@@ -45,6 +45,7 @@ ADMIN_CAMPAIGN_KEYS = CAMPAIGN_KEYS | {
     "status",
     "access_count",
     "access_users",
+    "published_song_count",
 }
 SONG_KEYS = {
     "song_id",
@@ -588,6 +589,97 @@ def test_public_endpoint_omits_campaigns_without_published_songs(
     public = _public(db_client)
     assert len(public) == 1
     assert public[0]["song_count"] == 1
+
+
+def test_admin_payload_counts_published_stages(db_client, admin_user):
+    """The editor needs to know why a configured tower is not in the game.
+
+    ``song_count`` is every configured stage; ``published_song_count`` is what a
+    player would get. The ``styract`` report was exactly this gap: a published
+    test tower with a draft song looked complete in the admin and was missing
+    from ``GET /campaigns``.
+    """
+    campaign = _create(db_client, admin_user, name="Counted tower").json()
+    published, draft = _songs(db_client, admin_user, 2)
+    helpers.publish_song(db_client, admin_user["headers"], published["id"])
+    assert (
+        _put_songs(
+            db_client, admin_user, campaign["id"], [published["id"], draft["id"]]
+        ).status_code
+        == 200
+    )
+
+    detail = _get_admin(db_client, admin_user, campaign["id"]).json()
+    assert detail["song_count"] == 2
+    assert detail["published_song_count"] == 1
+    assert detail["status"] == "published"
+
+    listing = db_client.get(ADMIN, headers=admin_user["headers"]).json()["items"]
+    row = next(item for item in listing if item["id"] == campaign["id"])
+    assert row["song_count"] == 2
+    # The collection carries the same count, so the row can warn without
+    # opening the tower (and without an N+1 query).
+    assert row["published_song_count"] == 1
+
+    # A stage whose song is a draft only: the tower is configured but empty for
+    # players, which is the state the editor must warn about.
+    assert (
+        _put_songs(db_client, admin_user, campaign["id"], [draft["id"]]).status_code
+        == 200
+    )
+    detail = _get_admin(db_client, admin_user, campaign["id"]).json()
+    assert detail["song_count"] == 1
+    assert detail["published_song_count"] == 0
+    assert _public(db_client) == []
+
+
+def test_test_tower_with_one_published_stage_is_visible_to_its_tester(
+    db_client, admin_user, user_account, second_user, db_session
+):
+    """A published test tower with a *published* stage reaches its testers.
+
+    ``styract`` was on the access list of ``SHREZZERS Tower`` but the tower had
+    no published stage at all, so the public list dropped it for everyone —
+    including the tester. With one published stage the access list is the only
+    rule left, exactly as documented.
+    """
+    from app.models.song import Song
+
+    campaign = _create(db_client, admin_user, name="Tester tower").json()
+    song = _songs(db_client, admin_user, 1)[0]
+    helpers.publish_song(db_client, admin_user["headers"], song["id"])
+    assert (
+        _put_songs(db_client, admin_user, campaign["id"], [song["id"]]).status_code
+        == 200
+    )
+    access = db_client.post(
+        f"{ADMIN}/{campaign['id']}/access",
+        json={"user_ids": [user_account["id"]]},
+        headers=admin_user["headers"],
+    )
+    assert access.status_code == 200, access.text
+    assert access.json()["status"] == "test"
+    assert access.json()["published_song_count"] == 1
+
+    def visible_ids(headers: dict | None = None) -> list[str]:
+        response = db_client.get(PUBLIC, headers=headers or {})
+        assert response.status_code == 200, response.text
+        return [item["id"] for item in response.json()["items"]]
+
+    assert campaign["id"] in visible_ids(user_account["headers"])
+    assert campaign["id"] not in visible_ids()
+    assert campaign["id"] not in visible_ids(second_user["headers"])
+
+    # Unpublishing the only stage hides the tower from its tester again: the
+    # access list is intact, the tower simply has nothing playable.
+    db_session.execute(
+        update(Song).where(Song.id == uuid.UUID(song["id"])).values(is_published=False)
+    )
+    db_session.commit()
+    detail = _get_admin(db_client, admin_user, campaign["id"]).json()
+    assert detail["status"] == "test"
+    assert detail["published_song_count"] == 0
+    assert campaign["id"] not in visible_ids(user_account["headers"])
 
 
 def test_public_songs_are_sorted_by_position_and_campaigns_by_name(

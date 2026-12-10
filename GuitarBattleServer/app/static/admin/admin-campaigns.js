@@ -66,6 +66,10 @@
     characters: [],
     selectedId: null,
     draftSongs: [],
+    //: Signature of the stages as they were last loaded/saved. The draft list
+    //: is only a draft until SAVE, so it is compared against this to show the
+    //: "не сохранено" marker and to confirm before closing.
+    savedStages: "",
     original: null,
     //: ``access_users`` of the open tower (server-provided, never guessed).
     accessUsers: [],
@@ -294,6 +298,21 @@
     const access = Number(campaign.access_count) > 0
       ? `<div class="song-slug">Доступ: ${Number(campaign.access_count) || 0}</div>`
       : "";
+    const stages = Number(campaign.song_count) || 0;
+    // ``published_song_count`` is what a player actually gets: a stage whose
+    // song is a draft or a tester-only test song is not in the public tower.
+    const publishedStages = Number.isFinite(Number(campaign.published_song_count))
+      ? Number(campaign.published_song_count)
+      : stages;
+    const invisible = publishedStages === 0 && campaignStatus(campaign) !== "draft";
+    const hiddenBadge = invisible
+      ? `<div><span class="badge-soft badge-hidden" title="GET /campaigns пропускает башню без опубликованных этапов">
+           <i class="bi bi-eye-slash"></i>не видна: 0 опубликованных
+         </span></div>`
+      : "";
+    const stagesCell = `
+      <div>${stages}</div>
+      <div class="song-slug">опубликовано: ${publishedStages}</div>`;
     return `
       <tr data-campaign-id="${id}">
         <td>
@@ -301,9 +320,9 @@
           <div class="song-slug text-truncate">${id}</div>
           ${reward}
         </td>
-        <td>${statusBadge(campaign)} ${eliteBadge(campaign)}${access}</td>
+        <td>${statusBadge(campaign)} ${eliteBadge(campaign)}${access}${hiddenBadge}</td>
         <td>${botBadge(campaign.bot_level)}</td>
-        <td>${Number(campaign.song_count) || 0}</td>
+        <td>${stagesCell}</td>
         <td class="d-none d-lg-table-cell text-secondary">${formatDate(campaign.updated_at)}</td>
         <td class="text-end">
           <div class="d-inline-flex flex-wrap gap-2 justify-content-end">
@@ -400,6 +419,92 @@
     }
     const selected = el("campaignAccessSelectedCount");
     if (selected) selected.textContent = "Выбрано: " + state.accessUsers.length;
+    renderVisibilityWarning(campaign);
+  }
+
+  /** Stages of the *draft* that a player would actually get. */
+  function publishedStageCount() {
+    return state.draftSongs.filter((song) => song.is_published).length;
+  }
+
+  /** Why the tower is (in)visible in the game, next to the publish switch.
+   *
+   * The server rule: an unpublished tower is a draft, and a published tower
+   * whose stages have no published song is dropped from ``GET /campaigns``.
+   * Identifying that here is what the old editor was missing: the tester list
+   * looked complete while the tower could not be played at all. */
+  function renderVisibilityWarning(campaign) {
+    const box = el("campaignVisibilityWarning");
+    const counter = el("campaignEditPublishedCount");
+    const total = state.draftSongs.length;
+    const published = publishedStageCount();
+
+    if (counter) {
+      counter.textContent = "Опубликовано: " + published + " из " + total;
+      counter.className = "badge-soft "
+        + (published ? "badge-published" : (total ? "badge-hidden" : "badge-empty"));
+    }
+    if (!box) return;
+
+    let message = "";
+    if (!total) {
+      message = "Башня не появится в игре: добавьте хотя бы одну опубликованную песню.";
+    } else if (!published) {
+      message = "Все песни башни не опубликованы — башня скрыта: игроки её не увидят, "
+        + "пока хотя бы одна песня этапа не опубликована.";
+    } else if (!campaign.is_published) {
+      message = "Черновик: башня не видна игрокам, пока не включена «Опубликована».";
+    }
+    box.textContent = message;
+    box.hidden = !message;
+  }
+
+  /** Comparable form of a stage list (order and per-stage level included). */
+  function stageSignature(songs) {
+    return JSON.stringify(
+      (songs || []).map((song) => [
+        String(song.song_id),
+        clampBotLevel(song.bot_level, 1),
+      ]),
+    );
+  }
+
+  /** True when the editor holds changes that SAVE would write. */
+  function isEditorDirty() {
+    if (!state.selectedId) return false;
+    if (stageSignature(state.draftSongs) !== state.savedStages) return true;
+
+    const original = state.original || {};
+    const name = (el("campaignEditName")?.value || "").trim();
+    const level = Number(el("campaignEditBotLevel")?.value);
+    const reward = el("campaignRewardCharacter")?.value || null;
+    const condition = (el("campaignRewardCondition")?.value || "").trim() || null;
+    const description = (el("campaignEditDescription")?.value || "").trim() || null;
+    return name !== (original.name || "")
+      || level !== Number(original.bot_level)
+      || String(reward || "") !== String(original.reward_character_id || "")
+      || (condition || "") !== (original.reward_condition || "")
+      || (description || "") !== (original.description || "");
+  }
+
+  /** "Не сохранено" markers: the stage list is a draft until SAVE. */
+  function renderDirty() {
+    const dirty = isEditorDirty();
+    const row = el("campaignSongsDirtyRow");
+    if (row) row.hidden = !dirty;
+    const hint = el("campaignSaveHint");
+    if (hint) hint.hidden = !dirty;
+    const save = el("campaignSave");
+    if (save) save.classList.toggle("btn-outline-warning", dirty);
+  }
+
+  /** Ask before dropping unsaved stages (close, switch tower, page unload). */
+  function confirmDiscard() {
+    if (!isEditorDirty()) return true;
+    return window.confirm(
+      "В башне есть несохранённые изменения этапов.\n\n"
+      + "Закрыть без сохранения? Нажмите «Отмена» и затем SAVE, чтобы сохранить их.",
+    );
   }
 
   function accessRow(user) {
@@ -514,11 +619,16 @@
         select.value = previous;
       }
     }
+    renderDirty();
   }
 
   function openEditor(id) {
     const campaign = findCampaign(id);
     if (!campaign) return;
+    // Switching towers drops the current stage draft: never do it silently.
+    if (state.selectedId && String(state.selectedId) !== String(campaign.id)) {
+      if (!confirmDiscard()) return;
+    }
     state.selectedId = campaign.id;
     const defaultLevel = clampBotLevel(campaign.bot_level, 1);
     state.original = {
@@ -550,6 +660,9 @@
         // the campaign default.
         bot_level: clampBotLevel(song.bot_level, defaultLevel),
       }));
+    // Snapshot of the stored stages: the draft is compared against it for the
+    // "не сохранено" marker and the discard confirmation.
+    state.savedStages = stageSignature(state.draftSongs);
 
     const nameInput = el("campaignEditName");
     if (nameInput) nameInput.value = campaign.name;
@@ -575,6 +688,7 @@
   function closeEditor() {
     state.selectedId = null;
     state.original = null;
+    state.savedStages = "";
     state.draftSongs = [];
     state.detailRequestId += 1;
     resetAccessSearch();
@@ -791,11 +905,21 @@
         body: { is_published: published },
       });
       applySavedCampaign(saved);
-      toast(
-        published
-          ? "Башня опубликована."
-          : "Башня снята с публикации и скрыта от игроков.",
-      );
+      const invisible = Number(saved.published_song_count) === 0;
+      if (published && invisible) {
+        // The switch is saved immediately, so say right away that the tower is
+        // still not in the game: what hides it is the stage list.
+        toast(
+          "Башня опубликована, но в игре не появится: нужна хотя бы одна опубликованная песня в этапах.",
+          "warning",
+        );
+      } else {
+        toast(
+          published
+            ? "Башня опубликована."
+            : "Башня снята с публикации и скрыта от игроков.",
+        );
+      }
     } catch (error) {
       // Never leave the switch showing a state the server rejected.
       const campaign = findCampaign(id);
@@ -1040,7 +1164,10 @@
     el("campaignDelete")?.addEventListener("click", () => {
       if (state.selectedId) deleteCampaign(state.selectedId);
     });
-    el("campaignEditorClose")?.addEventListener("click", closeEditor);
+    el("campaignEditorClose")?.addEventListener("click", () => {
+      if (!confirmDiscard()) return;
+      closeEditor();
+    });
     el("campaignCoverUpload")?.addEventListener("click", uploadCover);
     el("campaignCoverRemove")?.addEventListener("click", removeCover);
     // Publication and the tester list save immediately: they are independent
@@ -1088,6 +1215,22 @@
       const index = Number(select.getAttribute("data-stage-level"));
       if (!Number.isInteger(index) || index < 0 || index >= state.draftSongs.length) return;
       state.draftSongs[index].bot_level = clampBotLevel(select.value, 1);
+      renderDirty();
+    });
+
+    // The metadata fields are saved by SAVE as well: keep the "не сохранено"
+    // marker honest while they are edited.
+    ["campaignEditName", "campaignEditBotLevel", "campaignRewardCharacter",
+      "campaignRewardCondition", "campaignEditDescription"].forEach((id) => {
+      el(id)?.addEventListener("input", renderDirty);
+      el(id)?.addEventListener("change", renderDirty);
+    });
+
+    // Leaving the page with a stage draft must not be silent either.
+    window.addEventListener("beforeunload", (event) => {
+      if (!isEditorDirty()) return;
+      event.preventDefault();
+      event.returnValue = "";
     });
   }
 

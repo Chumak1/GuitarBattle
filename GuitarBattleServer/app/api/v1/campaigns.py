@@ -67,6 +67,7 @@ from app.services.campaigns import (
     legacy_campaign_entries,
     list_campaigns,
     public_campaigns,
+    public_stage_count,
     record_campaign_progress,
     remove_campaign_access,
     replace_campaign_songs,
@@ -74,6 +75,7 @@ from app.services.campaigns import (
     serialize_campaign,
     set_campaign_song_level,
 )
+from app.services.song_access import test_song_ids
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 admin_router = APIRouter(prefix="/admin/campaigns", tags=["admin: campaigns"])
@@ -226,14 +228,20 @@ def get_admin_campaigns(
     One grouped query fills ``access_count`` for the whole list, so the number
     of queries does not grow with the number of towers. ``access_users`` is
     ``null`` here: the editor loads the list with ``GET /admin/campaigns/{id}``.
+
+    ``published_song_count`` is the number of stages a player would actually
+    see (published, non-test songs). It is what tells the editor that a tower
+    is configured but invisible — the public list drops such a tower entirely.
     """
     counts = campaign_access_counts(db)
+    hidden = test_song_ids(db)
     return AdminCampaignListResponse(
         items=[
             serialize_campaign(
                 campaign,
                 admin=True,
                 access_count=counts.get(campaign.id, 0),
+                published_song_count=public_stage_count(campaign, hidden),
             )
             for campaign in list_campaigns(db)
         ]
@@ -321,6 +329,7 @@ def _admin_campaign_item(db: Session, campaign: Campaign) -> AdminCampaignItem:
         admin=True,
         access_count=len(users),
         access_users=users,
+        published_song_count=public_stage_count(campaign, test_song_ids(db)),
     )
 
 
