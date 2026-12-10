@@ -44,7 +44,7 @@ namespace ProjectInfo
 {
     const char* const  projectName    = "GuitarBattle";
     const char* const  companyName    = "";
-    const char* const  versionString  = "2.0.23";
-    const int          versionNumber  = 0x20017;
+    const char* const  versionString  = "2.0.24";
+    const int          versionNumber  = 0x20018;
 }
 #endif

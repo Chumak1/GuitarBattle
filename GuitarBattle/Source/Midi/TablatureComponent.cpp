@@ -65,18 +65,21 @@ void TablatureComponent::flashNote(int noteIndex)
     // A record is kept for the whole written sustain, not only for the 320 ms
     // burst: paint() needs it to tell a held note from a released one. The
     // resolved result lingers briefly, then the record is pruned.
+    // A resolved record is kept until its note has scrolled off the screen:
+    // the pale gold result must survive the whole note, not a short timer.
     hitFlashes.erase(
         std::remove_if(hitFlashes.begin(), hitFlashes.end(),
-                       [now](const HitFlash& flash)
+                       [this, now](const HitFlash& flash)
                        {
                            if (flash.resolvedMs > 0.0)
-                               return now - flash.resolvedMs > 700.0;
+                               return playheadBeat > flash.endBeat + 8.0
+                                   && now - flash.resolvedMs > 400.0;
 
-                           return now - flash.startMs > 8000.0;
+                           return now - flash.startMs > 12000.0;
                        }),
         hitFlashes.end());
 
-    if (hitFlashes.size() >= 32)
+    if (hitFlashes.size() >= 96)
         hitFlashes.erase(hitFlashes.begin());
 
     HitFlash flash;
@@ -439,10 +442,11 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
                                       capsuleWidth, noteRadius * 2.0f);
 
-    // White burst on the attack, then the written sustain: the record for this
-    // note tells whether the player is still holding the pitch, dropped it, or
-    // already finished the note. The burst is scaled to the note: a 16th must
-    // not keep burning white long after it has been played.
+    // Gold response on the hit, then pale gold for the rest of the note's life
+    // on screen. The record for this note says whether the player is holding
+    // the pitch or dropped it, so the same gold can show a finished hold and
+    // an unfinished one. The burst is scaled to the note: a 16th must not keep
+    // glowing long after it has been played.
     const double noteMs = bpm > 0.0
         ? note.durationBeats * 60000.0 / bpm
         : 320.0;
@@ -459,9 +463,11 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         }
     }
 
-    const bool judgeSustain = flashRecord != nullptr
+    const bool wasHit = flashRecord != nullptr && ! note.isMuted;
+
+    const bool judgeSustain = wasHit
         && flashRecord->endBeat - flashRecord->startBeat >= 0.30
-        && ! note.isSlide() && ! note.hasBend() && ! note.isMuted;
+        && ! note.isSlide() && ! note.hasBend();
 
     const bool holding = judgeSustain
         && ! flashRecord->broken
@@ -469,15 +475,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && playheadBeat < flashRecord->endBeat;
 
     const bool holdBroken = judgeSustain && flashRecord->broken;
-
-    const bool resultVisible = judgeSustain
-        && flashRecord->resolvedMs > 0.0
-        && nowMs - flashRecord->resolvedMs < 700.0;
-
-    // Only a failed hold lingers after the note; a successful one ends with the
-    // written duration, so nothing stays white once the note is over.
-    const bool resultFailed = resultVisible && flashRecord->broken;
-    const bool whiteBurn = flash > 0.001f || holding;
+    const bool attackBurst = flash > 0.001f;
 
     // The gold ring marks only the single current/next note, at its own time.
     // The previous distance window caught several upcoming notes at once, so
@@ -489,55 +487,66 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     juce::Path bodyPath;
     bodyPath.addRoundedRectangle(body, noteRadius);
 
-    if (isTarget || whiteBurn || holdBroken || resultFailed)
+    // Gold glow: strong on the hit, softer while the note is being held, and
+    // only the brand ring before it. Everything stays in the gold family.
+    if (isTarget || attackBurst || holding)
     {
-        const auto glowColour = (holdBroken || resultFailed)
-            ? UiColors::red
-            : (whiteBurn ? juce::Colours::white : UiColors::accent);
-        const float glowAlpha = flash > 0.001f ? 0.90f * flash
-            : (whiteBurn ? 0.72f : 0.45f);
-        const int glowRadius = juce::roundToInt(
-            flash > 0.001f ? 18.0f : 12.0f);
+        const auto glowColour = attackBurst ? UiColors::accentStrong
+                                            : UiColors::accent;
+        const float glowAlpha = attackBurst ? 0.95f * flash
+            : (holding ? 0.60f : 0.45f);
+        const int glowRadius = juce::roundToInt(attackBurst ? 20.0f : 12.0f);
 
         juce::DropShadow glow(glowColour.withAlpha(glowAlpha),
                               glowRadius, { 0, 0 });
         glow.drawForPath(g, bodyPath);
     }
 
-    // The head is light enough for the black fret digit everywhere. A resolved
-    // attack burns white; a held note stays white for its whole duration; a
-    // released one turns red, so "дотянул / не дотянул" is obvious.
+    // Idle notes keep the finger colour. A hit note is solid gold at the
+    // attack and pale gold afterwards, and it keeps that pale gold until it
+    // scrolls off the screen, so the result of the hold is always readable.
     auto fill = isPast ? colour.withMultipliedSaturation(0.45f) : colour;
 
-    if (flash > 0.001f)
-        fill = fill.interpolatedWith(juce::Colours::white,
-                                     0.55f + 0.40f * flash);
-    else if (holding)
-        fill = fill.interpolatedWith(juce::Colours::white, 0.85f);
+    const auto paleGold = UiColors::accent.interpolatedWith(
+        juce::Colours::white, 0.55f);
+
+    if (wasHit)
+    {
+        fill = attackBurst
+            ? UiColors::accentStrong.interpolatedWith(
+                  juce::Colours::white, 0.25f * flash)
+            : paleGold;
+    }
 
     g.setColour(fill);
     g.fillRoundedRectangle(body, noteRadius);
 
-    // A broken sustain shows how far it lasted: white up to the release, red
-    // over the part of the written duration the player did not hold.
-    if (holdBroken || resultFailed)
+    // An unfinished hold keeps the gold: the held part stays pale gold and the
+    // part that was not played is a deeper gold, with a gold tick at the
+    // release point. No red, no white: the note stays gold until it leaves the
+    // screen.
+    if (holdBroken)
     {
         const double breakBeat = flashRecord->brokenBeat;
         const float breakX = x - noteRadius + juce::jlimit(
             0.0f, capsuleWidth,
             static_cast<float>((breakBeat - note.startBeat) * pixelsPerBeat));
 
-        g.setColour(juce::Colours::white.withAlpha(0.88f));
-        g.fillRoundedRectangle(body, noteRadius);
-
-        if (breakX < body.getRight())
+        if (breakX < body.getRight() - 1.0f)
         {
             g.saveState();
             g.reduceClipRegion(bodyPath);
-            g.setColour(UiColors::red.withAlpha(0.90f));
+            g.setColour(UiColors::accentStrong.withAlpha(0.55f));
             g.fillRect(breakX, body.getY(),
                        body.getRight() - breakX, body.getHeight());
             g.restoreState();
+        }
+
+        if (breakX > body.getX() + 1.0f && breakX < body.getRight() - 1.0f)
+        {
+            g.setColour(UiColors::accentStrong);
+            g.fillRect(breakX, body.getY() + 1.0f,
+                       1.5f, body.getHeight() - 2.0f);
         }
     }
 
@@ -549,20 +558,17 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.fillRoundedRectangle(body, noteRadius);
     }
 
-    // The editor's 1 px light outline; white while the note is burning and red
-    // once the hold was lost.
+    // A hit note keeps a gold outline for the rest of its life on screen; a
+    // plain note uses the editor's 1 px light outline.
     g.setColour(note.isMuted ? UiColors::muted.withAlpha(0.9f)
-                             : ((holdBroken || resultFailed)
-                                    ? UiColors::red
-                                    : juce::Colours::white.withAlpha(
-                                          whiteBurn
-                                              ? 0.95f
-                                              : 0.42f + 0.50f * flash)));
+                             : (wasHit ? UiColors::accentStrong
+                                       : juce::Colours::white.withAlpha(
+                                             0.42f + 0.50f * flash)));
     g.drawRoundedRectangle(body, noteRadius, 1.0f);
 
     if (isTarget)
     {
-        // Until the note is hit the ring is gold; the hit itself is white.
+        // Until the note is hit the ring is gold; the hit fills it with gold.
         g.setColour(UiColors::accent);
         g.drawRoundedRectangle(body.expanded(3.0f), noteRadius + 3.0f, 2.5f);
     }
@@ -1345,12 +1351,13 @@ void TablatureComponent::timerCallback()
 
         hitFlashes.erase(
             std::remove_if(hitFlashes.begin(), hitFlashes.end(),
-                           [now](const HitFlash& flash)
+                           [this, now](const HitFlash& flash)
                            {
                                if (flash.resolvedMs > 0.0)
-                                   return now - flash.resolvedMs > 700.0;
+                                   return playheadBeat > flash.endBeat + 8.0
+                                       && now - flash.resolvedMs > 400.0;
 
-                               return now - flash.startMs > 8000.0;
+                               return now - flash.startMs > 12000.0;
                            }),
             hitFlashes.end());
 
