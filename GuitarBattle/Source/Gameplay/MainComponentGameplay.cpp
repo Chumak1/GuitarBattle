@@ -988,6 +988,21 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
         appendAudioDebugLog("NO SCORING NOTES " + found->soloMidi.getFullPathName());
         return false;
     }
+
+    // A chart made only of dead notes has nothing to score: the game would
+    // start and never advance. Refuse it with a clear log instead of freezing.
+    {
+        int scoringNotes = 0;
+        for (const auto& note : parsedNotes)
+            if (note.isScoringNote())
+                ++scoringNotes;
+
+        if (scoringNotes <= 0)
+        {
+            appendAudioDebugLog("NO SCORABLE NOTES " + found->soloMidi.getFullPathName());
+            return false;
+        }
+    }
     appendAudioDebugLog("MIDI OK notes=" + juce::String(static_cast<int>(parsedNotes.size())));
 
     selectedSong = *found;
