@@ -947,6 +947,7 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     int chartSignatureDenominator = 0;
     double chartBpm = 0.0;
     juce::String chartOriginalTuning;
+    double chartTotalBeats = 0.0;
 
     if (found->chart.existsAsFile())
     {
@@ -971,6 +972,7 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartSignatureNumerator = chart.numerator;
                 chartSignatureDenominator = chart.denominator;
                 chartOriginalTuning = chart.originalLabel;
+                chartTotalBeats = chart.totalBeats;
 
                 MidiParser::fitChartToTuning(parsedNotes, currentTuning);
 
@@ -1116,6 +1118,8 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
     bpmLabel.setText(juce::String(static_cast<int>(std::round(actualBpm))), juce::dontSendNotification);
     gameSession.getMidiNotes() = std::move(parsedNotes);
     tablatureComponent.setNotes(gameSession.getMidiNotes());
+    // Declared chart length (outro included); 0 lets the notes define it.
+    tablatureComponent.setChartLength(chartLoaded ? chartTotalBeats : 0.0);
     tablatureComponent.setBpm(actualBpm);
     gameSession.setTargetNoteIndex(0);
     gameSession.resetResolvedTarget();

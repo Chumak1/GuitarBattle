@@ -322,6 +322,7 @@ def chart_to_document(chart: dict) -> GuitarProDocument:
     """
     document = GuitarProDocument()
     document.bpm = float(chart.get("tempo") or 120.0)
+    document.total_beats = max(0.0, float(chart.get("total_beats") or 0.0))
     tuning = _normalise_tuning(chart.get("tuning"))
     capo = max(0, min(12, int(chart.get("capo") or 0)))
     document.tuning = tuning

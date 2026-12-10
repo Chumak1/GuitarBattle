@@ -45,6 +45,17 @@ void TablatureComponent::setNotes(const std::vector<TabNote>& newNotes)
                          return a.startBeat < b.startBeat;
                      });
 
+    recomputeTotalBeats();
+}
+
+void TablatureComponent::setChartLength(double beats)
+{
+    chartLengthBeats = juce::jmax(0.0, beats);
+    recomputeTotalBeats();
+}
+
+void TablatureComponent::recomputeTotalBeats()
+{
     totalBeats = 0.0;
 
     for (const auto& note : notes)
@@ -53,6 +64,10 @@ void TablatureComponent::setNotes(const std::vector<TabNote>& newNotes)
 
     if (totalBeats <= 0.0 && ! notes.empty())
         totalBeats = notes.back().startBeat + 1.0;
+
+    // The declared chart length covers the outro an instrumental/preview can
+    // play after the last note; the progress bar and bar count follow it.
+    totalBeats = juce::jmax(totalBeats, chartLengthBeats);
 
     repaint();
 }

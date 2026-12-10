@@ -192,6 +192,9 @@ namespace TabChart
         int numerator = 0;
         int denominator = 0;
         int capo = 0;
+        //: Song length in beats including an outro with no notes (0 when the
+        //: chart does not declare one; the notes then define the length).
+        double totalBeats = 0.0;
         //: Original tuning in the client layout (0 = low E), i.e. the tuning
         //: the song was written in. The tablature/scoring are fitted to the
         //: player's tuning after parsing.
@@ -228,6 +231,8 @@ namespace TabChart
         const int stringCount = 6;
         result.capo = juce::jlimit (0, 12, static_cast<int> (document.getProperty ("capo", 0)));
         result.bpm = static_cast<double> (document.getProperty ("tempo", 0.0));
+        result.totalBeats = juce::jmax (
+            0.0, static_cast<double> (document.getProperty ("total_beats", 0.0)));
 
         if (const auto* signature = document.getProperty ("time_signature", juce::var()).getArray())
         {

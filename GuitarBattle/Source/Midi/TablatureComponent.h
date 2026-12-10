@@ -14,6 +14,10 @@ public:
 
     void setNotes(const std::vector<TabNote>& newNotes);
 
+    /** Length of the chart in beats, including an outro with no notes (the
+        audio/instrumental can run past the last note). 0 = the notes decide. */
+    void setChartLength(double beats);
+
     /** Open strings of the selected tuning: a chart may be written for an
         instrument with more or fewer than six strings, and a slot may be
         marked as empty. The notes themselves come from the parser, which is
@@ -73,6 +77,8 @@ private:
 
     // End of the chart in beats; drives the progress bar.
     double totalBeats = 0.0;
+    //: Declared chart length (outro included), or 0.
+    double chartLengthBeats = 0.0;
 
     double syncedBeat = 0.0;
     juce::Time lastSyncTime;
@@ -100,6 +106,7 @@ private:
     static juce::Colour getFingerColour(int finger);
     juce::String getStringName(int stringIndex) const;
     bool isStringActive(int stringIndex) const;
+    void recomputeTotalBeats();
 
     void drawString(
         juce::Graphics& g,

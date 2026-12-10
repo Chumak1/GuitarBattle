@@ -102,6 +102,8 @@ class GuitarProDocument:
     #: when the file does not describe one; the chart then uses standard.
     tuning: list[int] = field(default_factory=list)
     capo: int = 0
+    #: Song length in beats (outro included). 0 = derive from the notes.
+    total_beats: float = 0.0
 
 
 def is_guitar_pro_filename(filename: str) -> bool:
@@ -1095,12 +1097,10 @@ def _build_midi(document: GuitarProDocument) -> bytes:
     add_lead(0.0, 0, mido.Message("control_change", channel=0, control=100, value=0))
     add_lead(0.0, 0, mido.Message("control_change", channel=0, control=6, value=2))
 
-    max_tick = 0
     for note in document.notes:
         start_tick = _tick(note.start_beat)
         duration_ticks = max(1, _tick(note.duration_beats))
         end_tick = start_tick + duration_ticks
-        max_tick = max(max_tick, end_tick)
 
         velocity = 1 if note.muted else max(2, min(127, note.velocity or 90))
         add_lead(
@@ -1147,13 +1147,17 @@ def _build_midi(document: GuitarProDocument) -> bytes:
             )
 
     # End both tracks after the last event, not only after the last note: a
-    # tempo or meter change can sit beyond the final note.
-    max_tick = max(
-        [max_tick]
-        + [tick for tick, _order, _message in conductor_events + lead_events]
+    # tempo or meter change can sit beyond the final note, and the chart may
+    # declare an outro (``total_beats``) with no notes in it. ``add_*`` take
+    # beats, so the end is expressed in beats as well.
+    last_beat = max(
+        [document.total_beats]
+        + [note.start_beat + note.duration_beats for note in document.notes]
+        + [beat for beat, _bpm in document.tempo_changes]
+        + [beat for beat, _n, _d in document.time_signature_changes]
     )
-    add_conductor(max_tick, 99, mido.MetaMessage("end_of_track"))
-    add_lead(max_tick, 99, mido.MetaMessage("end_of_track"))
+    add_conductor(last_beat, 99, mido.MetaMessage("end_of_track"))
+    add_lead(last_beat, 99, mido.MetaMessage("end_of_track"))
 
     conductor = mido.MidiTrack()
     lead = mido.MidiTrack()

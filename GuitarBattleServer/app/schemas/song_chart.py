@@ -139,6 +139,10 @@ class ChartDocument(BaseModel):
     capo: int = Field(default=0, ge=0, le=12)
     tempo: float = Field(default=120.0, ge=20.0, le=400.0)
     time_signature: list[int] = Field(default_factory=lambda: [4, 4])
+    #: Length of the song in beats, including an outro that has no notes (the
+    #: instrumental/preview can run past the last chart note). Additive: an
+    #: older client ignores it, an older chart normalises to the last note end.
+    total_beats: float | None = Field(default=None, ge=0.0, le=200000.0)
     tempo_changes: list[ChartTempoChange] = Field(default_factory=list)
     time_signature_changes: list[ChartTimeSignatureChange] = Field(
         default_factory=list
@@ -217,6 +221,15 @@ class ChartDocument(BaseModel):
         for index, note in enumerate(self.notes):
             if not note.id:
                 note.id = f"n{index + 1}"
+
+        # The song lasts at least until the last note ends; the editor sends
+        # the audio-based length so the outro bars survive a save.
+        last_note_end = max(
+            (note.start_beat + note.duration_beats for note in self.notes),
+            default=0.0,
+        )
+        if self.total_beats is None or self.total_beats < last_note_end:
+            self.total_beats = last_note_end
         return self
 
 

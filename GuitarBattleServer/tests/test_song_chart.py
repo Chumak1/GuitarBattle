@@ -894,3 +894,58 @@ def test_saving_a_chart_preserves_its_tuning(db_client, db_session, admin_user):
     parsed = parse_midi(downloaded.content)
     # Open low string in Drop D is D2 (38), not E2 (40).
     assert parsed["notes"][0]["midi_note"] == 38
+
+
+def test_chart_total_beats_keeps_the_outro_and_extends_the_midi(
+    db_client, db_session, admin_user
+):
+    """123 bars of notes + 7 bars of instrumental outro = 130 bars.
+
+    The chart carries ``total_beats``; the regenerated MIDI ends there, so the
+    outro is not cut off by the last note.
+    """
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "total_beats": 130 * 4,
+        "notes": [
+            # Last note ends at bar 123 (beat 492), not at the song end.
+            {"string": 0, "fret": 3, "start_beat": 488, "duration_beats": 4},
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["chart"]["total_beats"] == 520
+
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    assert downloaded.status_code == 200
+    midi = mido.MidiFile(file=io.BytesIO(downloaded.content))
+    # 520 beats at 960 ticks/beat; the end-of-track sits after the outro, not
+    # at the last note (492 beats).
+    last_tick = 0
+    for track in midi.tracks:
+        last_tick = max(last_tick, sum(message.time for message in track))
+    assert last_tick == 520 * 960
+
+
+def test_chart_total_beats_is_never_shorter_than_the_last_note():
+    chart = ChartDocument.model_validate(
+        {
+            "total_beats": 5,
+            "notes": [
+                {"string": 0, "fret": 3, "start_beat": 10, "duration_beats": 2},
+            ],
+        }
+    )
+    assert chart.total_beats == 12

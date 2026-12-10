@@ -70,6 +70,9 @@
     pausedBeat: null,
     pausedKind: null,
     addMode: false,
+    //: Song length from the admin detail; the tab grid extends to it even when
+    //: the last note is earlier (outro of an instrumental/preview).
+    songDurationSeconds: 0,
     modal: null,
     elements: {},
     // Timeline / audio state. Buffers are decoded once per file id and reused
@@ -396,6 +399,12 @@
     el.scroll.addEventListener("scroll", () => syncScrollFrom(el.scroll, el.tlScroll));
     el.tlScroll.addEventListener("scroll", () => syncScrollFrom(el.tlScroll, el.scroll));
 
+    // Mouse wheel moves along the song (horizontal) while the pointer is over
+    // either view; the mirrored scroll keeps the other one in step. At the
+    // edges the event is not consumed, so the modal can still scroll.
+    el.scroll.addEventListener("wheel", onEditorWheel, { passive: false });
+    el.tlScroll.addEventListener("wheel", onEditorWheel, { passive: false });
+
     // Transport shortcuts (Space / R / B / Esc), active while the modal is open.
     document.addEventListener("keydown", onEditorKeyDown);
 
@@ -441,12 +450,28 @@
   }
 
   function totalBeats() {
-    let last = MIN_BEATS;
-    for (const note of state.chart ? state.chart.notes : []) {
-      last = Math.max(last, note.start_beat + note.duration_beats + 4);
+    const bar = beatsPerMeasure();
+    const bpm = state.chart && Number(state.chart.tempo) > 0
+      ? Number(state.chart.tempo)
+      : 120;
+
+    // The grid must cover the audio, not only the notes: an instrumental or
+    // preview that runs past the last note needs its bars on screen. Use the
+    // longest of the song metadata and the decoded buffers, rounded up to a
+    // whole bar — exactly the audio length, no extra padding bar.
+    let audioSeconds = Number(state.songDurationSeconds) || 0;
+    for (const buffer of state.timeline.buffers.values()) {
+      audioSeconds = Math.max(audioSeconds, buffer.duration || 0);
     }
-    const measure = beatsPerMeasure();
-    return Math.ceil(last / measure) * measure;
+
+    let last = Math.max(MIN_BEATS, (audioSeconds * bpm) / 60);
+    for (const note of state.chart ? state.chart.notes : []) {
+      last = Math.max(
+        last,
+        (Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0)
+      );
+    }
+    return Math.ceil(last / bar) * bar;
   }
 
   function snapBeat(beat) {
@@ -689,7 +714,8 @@
     }
     const total = chart.notes.length;
     const dead = chart.notes.filter((note) => note.dead).length;
-    el.stats.textContent = `${total} нот · ${total - dead} в скоринге · ${dead} dead`
+    const bars = Math.max(1, Math.ceil(totalBeats() / beatsPerMeasure()));
+    el.stats.textContent = `тактов: ${bars} · ${total} нот · ${total - dead} в скоринге · ${dead} dead`
       + (state.readinessText ? ` · ${state.readinessText}` : "");
     el.revision.textContent = `revision ${state.revision} · song v${state.songVersion}${state.dirty ? " · не сохранено" : ""}`;
 
@@ -721,6 +747,7 @@
       const response = await api(`/admin/songs/${state.songId}`);
       if (!response.ok) return;
       const body = await response.json();
+      state.songDurationSeconds = Number(body.duration_seconds) || 0;
       const readiness = body.readiness || {};
       const missing = Array.isArray(readiness.missing_roles)
         ? readiness.missing_roles.filter((role) => role !== "chart")
@@ -1151,6 +1178,9 @@
       // The server owns revision/source: a stale editor must not overwrite them.
       delete body.revision;
       delete body.source;
+      // The grid length follows the audio; the chart carries it so the game can
+      // show the outro bars after the last note.
+      body.total_beats = totalBeats();
       const response = await api(`/admin/songs/${state.songId}/chart`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1690,17 +1720,9 @@
   }
 
   function timelineTotalBeats() {
-    const bar = beatsPerMeasure();
-    let beats = Math.max(MIN_BEATS, timelineAudioBeats() + bar);
-    if (state.chart) {
-      for (const note of state.chart.notes) {
-        beats = Math.max(
-          beats,
-          (Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0) + bar
-        );
-      }
-    }
-    return Math.ceil(beats / bar) * bar;
+    // One source of truth for the tab grid, the ruler, the waveform end line
+    // and click-seek: audio length and chart length together.
+    return totalBeats();
   }
 
   function timelineLaneTop(index) {
@@ -2077,6 +2099,33 @@
     });
   }
 
+  //: Wheel multiplier: one wheel notch (~100 px) moves ~120 px of the song.
+  const WHEEL_MULTIPLIER = 1.2;
+
+  function onEditorWheel(event) {
+    const view = event.currentTarget;
+    if (!view) return;
+
+    // Trackpads send deltaX; a vertical wheel sends deltaY. Lines/pages are
+    // normalised to pixels so the speed feels the same on every device.
+    const modeScale = event.deltaMode === 1 ? 16
+      : event.deltaMode === 2 ? view.clientWidth
+        : 1;
+    const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ? event.deltaX
+      : event.deltaY;
+    if (!raw) return;
+
+    const max = view.scrollWidth - view.clientWidth;
+    if (max <= 0) return; // nothing to scroll: the modal keeps the event
+
+    const next = Math.max(0, Math.min(max, view.scrollLeft + raw * modeScale * WHEEL_MULTIPLIER));
+    if (next === view.scrollLeft) return; // at an edge: let the modal scroll
+
+    event.preventDefault();
+    view.scrollLeft = next;
+  }
+
   function hidePlayhead() {
     state.lastPlayheadBeat = null;
     const tabLine = document.getElementById("tabPlayhead");
@@ -2113,7 +2162,9 @@
       setTimelineStatus("готовим аудио…");
       const ctx = audioContext();
       await ensureTimelineAudio();
-      // The waveform appears as soon as the first decode finished.
+      // The waveform appears as soon as the first decode finished, and the
+      // grid grows if the decoded audio is longer than the metadata.
+      render();
       drawTimeline();
       const withGuitar = Boolean(el.tlGuitar && el.tlGuitar.checked);
       if (withGuitar) {
@@ -2496,6 +2547,7 @@
     state.pausedBeat = null;
     state.pausedKind = null;
     state.addMode = false;
+    state.songDurationSeconds = 0;
     state.lastPlayheadBeat = null;
     if (state.elements.mode) {
       state.elements.mode.textContent = "РЕЖИМ: ВОСПРОИЗВЕДЕНИЕ";
