@@ -995,7 +995,14 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 chartOffsetInstrumental = chart.audioOffsets.instrumental;
                 chartOffsetsLoaded = true;
 
-                MidiParser::fitChartToTuning(parsedNotes, currentTuning);
+                // A MIDI-seeded chart has no written string (the server puts
+                // every note on string 0), so the pitch must choose the string;
+                // only a Guitar Pro chart keeps its written positions.
+                const bool preserveWrittenPositions =
+                    ! chart.source.equalsIgnoreCase("midi");
+
+                MidiParser::fitChartToTuning(parsedNotes, currentTuning,
+                                             preserveWrittenPositions);
                 // A chart without an explicit Guitar Pro finger gets a sensible
                 // hand-position finger after the notes are fitted to the
                 // player's neck, so the tablature colours stay meaningful.

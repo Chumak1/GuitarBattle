@@ -253,6 +253,10 @@ namespace TabChart
     struct Document
     {
         std::vector<TabNote> notes;
+        //: "guitar_pro" or "midi". A MIDI chart carries no written string: the
+        //: server seeds every note with string 0, so the client must map the
+        //: pitch to a position instead of trusting the stored string.
+        juce::String source;
         double bpm = 0.0;
         int numerator = 0;
         int denominator = 0;
@@ -288,6 +292,8 @@ namespace TabChart
         if (! document.isObject()
             || document.getProperty ("format", juce::var()).toString() != "ffchart")
             return result;
+
+        result.source = document.getProperty ("source", juce::var()).toString();
 
         const auto chartTuning = readTuning (document);
         // A chart is always a six-string tablature; wider instruments get the

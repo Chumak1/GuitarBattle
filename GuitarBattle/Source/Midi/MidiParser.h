@@ -27,10 +27,17 @@ public:
 
         This is the same transformation the MIDI path applies in
         :func:`loadMidi`, exposed so both paths place notes identically.
+
+        ``preservePositions`` keeps the chart's written string/fret (a Guitar
+        Pro chart). A MIDI-seeded chart has no written string (the server uses
+        string 0 for every note), so it must be passed false: the pitch then
+        decides the position instead of collapsing the whole song onto the
+        highest string.
     */
     static void fitChartToTuning(
         std::vector<TabNote>& notes,
-        const GuitarTuning::Tuning& tuning);
+        const GuitarTuning::Tuning& tuning,
+        bool preservePositions = true);
 
 private:
     static void processTrack(

@@ -823,11 +823,12 @@ void MidiParser::processTrack(
     }
 }
 void MidiParser::fitChartToTuning(std::vector<TabNote>& notes,
-                                  const GuitarTuning::Tuning& tuning)
+                                  const GuitarTuning::Tuning& tuning,
+                                  bool preservePositions)
 {
-    // The chart carries Guitar Pro's own strings and frets: keep them whenever
-    // the player's instrument can sound the same pitch there. Only an
-    // unplayable written position is re-fingered, so the tablature matches the
-    // GP export instead of moving every note to the highest string.
-    fitChartToInstrument(notes, tuning, true);
+    // A Guitar Pro chart carries its own strings and frets: keep them whenever
+    // the player's instrument can sound the same pitch there. A MIDI chart has
+    // no written position (every note is seeded on string 0), so the pitch
+    // decides the string instead of putting the whole song on one string.
+    fitChartToInstrument(notes, tuning, preservePositions);
 }

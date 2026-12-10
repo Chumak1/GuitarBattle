@@ -420,7 +420,8 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                                   float noteRadius,
                                   int noteIndex,
                                   double nowMs,
-                                  double targetStartBeat)
+                                  double targetStartBeat,
+                                  double capsuleEndBeat)
 {
     // Every dead note is gray: the circle, its ring and the X itself use the
     // same neutral tone, so an X never reads as a coloured, scorable note.
@@ -437,9 +438,14 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     // written length, so an eighth, a quarter and a half note are visibly
     // different instead of three identical circles. The fret digit stays at
     // the start of the capsule, where the next notes cannot cover it.
+    // A tie continues the note instead of adding another head: the capsule
+    // runs to the end of the tie chain (capsuleEndBeat), so the tablature
+    // reads as one sustained note, exactly like Guitar Pro's continuation.
+    const double capsuleBeats = juce::jmax(note.durationBeats,
+                                           capsuleEndBeat - note.startBeat);
     const float capsuleWidth = juce::jmax(
         noteRadius * 2.0f,
-        static_cast<float>(juce::jmax(0.0, note.durationBeats) * pixelsPerBeat));
+        static_cast<float>(juce::jmax(0.0, capsuleBeats) * pixelsPerBeat));
 
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
                                       capsuleWidth, noteRadius * 2.0f);
@@ -1178,11 +1184,13 @@ void TablatureComponent::paint(juce::Graphics& g)
 
     if (pixelsPerBeat > 0.0 && ! notes.empty())
     {
+        // Look back far enough to catch a long tied note whose head has already
+        // scrolled past the left edge but whose capsule is still on screen.
         const double firstVisibleBeat =
             playheadBeat
             + (static_cast<double>(leftMargin) - static_cast<double>(playheadX))
                 / pixelsPerBeat
-            - 1.0;
+            - 16.0;
 
         auto it = std::lower_bound(
             notes.begin(), notes.end(), firstVisibleBeat,
@@ -1200,7 +1208,38 @@ void TablatureComponent::paint(juce::Graphics& g)
             if (x > static_cast<float>(getWidth()) + 40.0f)
                 break;
 
-            if (x < leftMargin - 20.0f)
+            // A tie head is part of the previous note's capsule: it is not
+            // drawn as a separate head and needs no arc.
+            if (it->isTied)
+                continue;
+
+            // How far the tie chain of this note reaches: every following note
+            // of the same string and pitch that is flagged as tied and starts
+            // where the chain currently ends.
+            double capsuleEndBeat = it->startBeat
+                + juce::jmax(0.0, it->durationBeats);
+
+            for (auto next = it + 1; next != notes.end(); ++next)
+            {
+                if (next->startBeat > capsuleEndBeat + 16.0)
+                    break;
+
+                if (! next->isTied
+                    || next->stringIndex != it->stringIndex
+                    || next->midiNote != it->midiNote)
+                    continue;
+
+                if (next->startBeat >= capsuleEndBeat - 1.0e-3)
+                    capsuleEndBeat = next->startBeat
+                        + juce::jmax(0.0, next->durationBeats);
+            }
+
+            // A long tied note is still visible after its head left the card:
+            // cull by the capsule's right edge, not by the head's x.
+            const float capsuleRight = x + static_cast<float>(
+                (capsuleEndBeat - it->startBeat) * pixelsPerBeat);
+
+            if (capsuleRight < leftMargin - 20.0f)
                 continue;
 
             // A chart parsed for an older tuning can briefly hold a string
@@ -1212,56 +1251,7 @@ void TablatureComponent::paint(juce::Graphics& g)
 
             drawNote(g, *it, x, y, noteRadius,
                      static_cast<int>(std::distance(notes.begin(), it)), nowMs,
-                     targetStartBeat);
-
-            // Guitar Pro tie head: a small arc from the previous same-pitch
-            // note of this string to this head. The head itself is a normal
-            // note, so the tablature shows the written rhythm like GP does.
-            if (it->isTied)
-            {
-                for (auto previous = it; previous != notes.begin();)
-                {
-                    --previous;
-
-                    if (previous->startBeat >= it->startBeat)
-                        continue;
-
-                    if (previous->stringIndex != it->stringIndex
-                        || previous->midiNote != it->midiNote)
-                        continue;
-
-                    const float previousX = playheadX
-                        + static_cast<float>((previous->startBeat - playheadBeat)
-                                             * pixelsPerBeat);
-
-                    if (previousX < leftMargin - 40.0f)
-                        break;
-
-                    const float fromX = previousX + noteRadius * 0.7f;
-                    const float toX = x - noteRadius * 0.7f;
-
-                    if (toX > fromX + 2.0f)
-                    {
-                        const float lift = noteRadius * 0.95f;
-                        juce::Path tie;
-                        tie.startNewSubPath(fromX, y - noteRadius * 0.45f);
-                        tie.quadraticTo((fromX + toX) * 0.5f,
-                                        y - noteRadius * 0.45f - lift,
-                                        toX, y - noteRadius * 0.45f);
-
-                        const double tieDistance = it->startBeat - playheadBeat;
-                        const bool tiePast = tieDistance < -0.2;
-
-                        g.setColour(tiePast ? UiColors::muted.withAlpha(0.45f)
-                                            : UiColors::accent.withAlpha(0.85f));
-                        g.strokePath(tie, juce::PathStrokeType(
-                            1.1f, juce::PathStrokeType::curved,
-                            juce::PathStrokeType::rounded));
-                    }
-
-                    break;
-                }
-            }
+                     targetStartBeat, capsuleEndBeat);
 
             // Slide: the line connects the two note heads only when the chart
             // stores a destination fret and the next note on the same string is
