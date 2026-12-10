@@ -193,12 +193,20 @@ public:
                       juce::TextLayout&) override;
 
 private:
-    // Gold buttons carry a moving shine (Guitar Hero style). The look-and-feel
+    // Gold buttons carry a moving shine (Guitar Hero style); dark buttons get
+    // it only while hovered, so the interface stays calm. The look-and-feel
     // repaints only the buttons it has actually drawn, at a low rate, so the
     // animation never costs a full-window repaint.
+    struct AnimatedButton
+    {
+        juce::Component::SafePointer<juce::Button> button;
+        //: Gold buttons always animate; dark ones only on hover/press.
+        bool always = false;
+    };
+
     void timerCallback() override;
-    void trackAnimatedButton (juce::Button& button);
-    std::vector<juce::Component::SafePointer<juce::Button>> animatedButtons;
+    void trackAnimatedButton (juce::Button& button, bool alwaysAnimate);
+    std::vector<AnimatedButton> animatedButtons;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameLookAndFeel)
 };

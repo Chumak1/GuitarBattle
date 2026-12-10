@@ -298,30 +298,47 @@ GameLookAndFeel::GameLookAndFeel()
     startTimerHz(30);
 }
 
-void GameLookAndFeel::trackAnimatedButton(juce::Button& button)
+void GameLookAndFeel::trackAnimatedButton(juce::Button& button,
+                                          bool alwaysAnimate)
 {
-    for (const auto& entry : animatedButtons)
-        if (entry.getComponent() == &button)
+    for (auto& entry : animatedButtons)
+    {
+        if (entry.button.getComponent() == &button)
+        {
+            // A gold button keeps its shine; a dark one is promoted only
+            // while it is hovered.
+            entry.always = entry.always || alwaysAnimate;
             return;
+        }
+    }
 
-    if (animatedButtons.size() >= 64)
+    if (animatedButtons.size() >= 96)
         animatedButtons.erase(animatedButtons.begin());
 
-    animatedButtons.emplace_back(&button);
+    animatedButtons.push_back({ juce::Component::SafePointer<juce::Button>(&button),
+                                alwaysAnimate });
 }
 
 void GameLookAndFeel::timerCallback()
 {
-    bool anyAlive = false;
-
     for (auto it = animatedButtons.begin(); it != animatedButtons.end();)
     {
-        if (auto* button = it->getComponent())
+        if (auto* button = it->button.getComponent())
         {
-            anyAlive = true;
+            const bool hovered = button->isMouseOverOrDragging(true);
 
-            if (button->isShowing())
-                button->repaint();
+            if (it->always || hovered)
+            {
+                if (button->isShowing())
+                    button->repaint();
+            }
+
+            if (! it->always && ! hovered)
+            {
+                // A dark button stops animating as soon as the pointer leaves.
+                it = animatedButtons.erase(it);
+                continue;
+            }
 
             ++it;
         }
@@ -330,9 +347,6 @@ void GameLookAndFeel::timerCallback()
             it = animatedButtons.erase(it);
         }
     }
-
-    if (! anyAlive)
-        animatedButtons.clear();
 }
 
 juce::Font GameLookAndFeel::getTextButtonFont(juce::TextButton&, int buttonHeight)
@@ -459,7 +473,7 @@ void GameLookAndFeel::drawButtonBackground(juce::Graphics& g,
 
         // Glossy cap, inner highlight and the Guitar-Hero shine sweep.
         {
-            trackAnimatedButton (button);
+            trackAnimatedButton (button, true);
 
             juce::Graphics::ScopedSaveState save (g);
             juce::Path clip;
@@ -519,8 +533,10 @@ void GameLookAndFeel::drawButtonBackground(juce::Graphics& g,
     else if (shouldDrawButtonAsHighlighted)
         fill = fill.brighter (0.08f);
 
-    if (!button.isEnabled())
-        fill = fill.withMultipliedAlpha(0.55f);
+    const bool enabled = button.isEnabled();
+
+    if (! enabled)
+        fill = fill.withMultipliedAlpha (0.55f);
 
     if (ghost && !shouldDrawButtonAsHighlighted && !shouldDrawButtonAsDown)
     {
@@ -532,47 +548,97 @@ void GameLookAndFeel::drawButtonBackground(juce::Graphics& g,
         return;
     }
 
-    const float brightness = fill.getPerceivedBrightness();
-    const bool bright = brightness > 0.52f;
+    // Dark buttons use the same depth as the gold ones: a darker base lip, a
+    // lit body and a subtle glossy cap. No animation here, so the rest of the
+    // interface stays calm.
+    const float lipHeight = juce::jlimit (2.5f, 6.0f,
+                                          bounds.getHeight() * 0.14f);
+    const float pressOffset = shouldDrawButtonAsDown ? lipHeight * 0.55f : 0.0f;
+    const auto bodyBounds = bounds.withTrimmedBottom (lipHeight)
+                                  .translated (0.0f, pressOffset);
 
-    if (!bright)
+    const auto lipColour = fill.darker (0.62f);
+    const auto topColour = fill.brighter (shouldDrawButtonAsHighlighted
+                                              ? 0.22f : 0.14f);
+    const auto bottomColour = fill.darker (0.10f);
+
+    g.setColour (lipColour.withAlpha (enabled ? 1.0f : 0.55f));
+    g.fillRoundedRectangle (bounds, corner);
+
+    juce::ColourGradient gradient (topColour,
+                                   bodyBounds.getX(), bodyBounds.getY(),
+                                   bottomColour,
+                                   bodyBounds.getX(), bodyBounds.getBottom(),
+                                   false);
+    g.setGradientFill (gradient);
+    g.fillRoundedRectangle (bodyBounds, corner);
+
     {
-        g.setColour(juce::Colours::black.withAlpha(0.30f));
-        g.fillRoundedRectangle(bounds.translated(0.0f, 2.0f), corner);
-    }
-    else
-    {
-        g.setColour(fill.withAlpha(0.13f));
-        g.fillRoundedRectangle(bounds.expanded(2.0f), corner + 2.0f);
+        juce::Graphics::ScopedSaveState save (g);
+        juce::Path clip;
+        clip.addRoundedRectangle (bodyBounds, corner);
+        g.reduceClipRegion (clip);
+
+        juce::ColourGradient gloss (juce::Colours::white.withAlpha (0.10f),
+                                    bodyBounds.getX(), bodyBounds.getY(),
+                                    juce::Colours::white.withAlpha (0.0f),
+                                    bodyBounds.getX(), bodyBounds.getCentreY(),
+                                    false);
+        g.setGradientFill (gloss);
+        g.fillRect (bodyBounds.withHeight (bodyBounds.getHeight() * 0.55f));
+
+        g.setColour (juce::Colours::white.withAlpha (0.10f));
+        g.fillRoundedRectangle (bodyBounds.reduced (3.0f).withHeight (1.0f),
+                                0.5f);
+
+        // The shine sweep is reserved for hover/press, so the rest of the
+        // interface stays still.
+        if (shouldDrawButtonAsHighlighted || shouldDrawButtonAsDown)
+        {
+            trackAnimatedButton (button, false);
+
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            constexpr double sweepMs = 2200.0;
+            const float phase = static_cast<float> (
+                std::fmod (nowMs, sweepMs) / sweepMs);
+            const float travel = bodyBounds.getWidth() * 1.5f;
+            const float bandX = bodyBounds.getX() - bodyBounds.getWidth() * 0.5f
+                                + travel * phase;
+            const float bandWidth = juce::jmax (14.0f,
+                                                bodyBounds.getWidth() * 0.20f);
+            const float skew = bodyBounds.getHeight() * 1.1f;
+
+            juce::Path band;
+            band.startNewSubPath (bandX, bodyBounds.getBottom());
+            band.lineTo (bandX + skew, bodyBounds.getY());
+            band.lineTo (bandX + skew + bandWidth, bodyBounds.getY());
+            band.lineTo (bandX + bandWidth, bodyBounds.getBottom());
+            band.closeSubPath();
+
+            g.setColour (juce::Colours::white.withAlpha (0.10f));
+            g.fillPath (band);
+        }
     }
 
-    juce::ColourGradient gradient(
-        fill.brighter(bright ? 0.05f : 0.08f), bounds.getX(), bounds.getY(),
-        fill.darker(bright ? 0.08f : 0.05f), bounds.getX(), bounds.getBottom(),
-        false);
-    g.setGradientFill(gradient);
-    g.fillRoundedRectangle(bounds, corner);
+    g.setColour (UiColors::borderStrong.withAlpha (enabled ? 1.0f : 0.50f));
+    g.drawRoundedRectangle (bodyBounds, corner, 1.0f);
 
-    g.setColour(bright ? fill.brighter(0.20f) : UiColors::borderStrong);
-    g.drawRoundedRectangle(bounds, corner, 1.0f);
+    // Seam between the body and the lip.
+    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.drawLine (bodyBounds.getX() + 2.5f, bodyBounds.getBottom() + 0.5f,
+                bodyBounds.getRight() - 2.5f, bodyBounds.getBottom() + 0.5f,
+                1.0f);
 
     if (button.getToggleState())
     {
-        g.setColour(fill.brighter(0.50f).withAlpha(0.92f));
-        g.drawRoundedRectangle(bounds.reduced(1.0f), corner, 1.0f);
-        g.fillRoundedRectangle(bounds.getX() + 1.5f,
-                               bounds.getY() + 4.0f,
-                               2.5f,
-                               juce::jmax(4.0f, bounds.getHeight() - 8.0f),
-                               1.25f);
+        g.setColour (fill.brighter (0.50f).withAlpha (0.92f));
+        g.drawRoundedRectangle (bodyBounds.reduced (1.0f), corner, 1.0f);
+        g.fillRoundedRectangle (bodyBounds.getX() + 1.5f,
+                                bodyBounds.getY() + 4.0f,
+                                2.5f,
+                                juce::jmax (4.0f, bodyBounds.getHeight() - 8.0f),
+                                1.25f);
     }
-
-    g.setColour(juce::Colours::white.withAlpha(bright ? 0.22f : 0.045f));
-    g.drawLine(bounds.getX() + corner,
-               bounds.getY() + 1.0f,
-               bounds.getRight() - corner,
-               bounds.getY() + 1.0f,
-               1.0f);
 }
 
 void GameLookAndFeel::drawButtonText(juce::Graphics& g,
