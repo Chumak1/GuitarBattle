@@ -2156,3 +2156,17 @@ code {
 .tab-editor .modal-body {
   overflow: auto;
 }
+
+/* Add-note mode (B): the staff click adds a note instead of moving the start. */
+.tab-editor-add-mode #tabEditorSvg {
+  cursor: crosshair;
+}
+
+.tab-editor-add-mode .tab-editor-scroll {
+  outline: 1px solid rgba(255, 193, 7, 0.55);
+  outline-offset: -1px;
+}
+
+#tabEditorMode {
+  white-space: nowrap;
+}

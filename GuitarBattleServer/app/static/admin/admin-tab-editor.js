@@ -63,6 +63,13 @@
     busy: false,
     drag: null,
     zoom: 1,
+    lastPlayheadBeat: null,
+    //: Transport: where playback starts, where a pause stopped, and whether a
+    //: left click on the staff adds a note (B) or moves the start point.
+    playStartBeat: 0,
+    pausedBeat: null,
+    pausedKind: null,
+    addMode: false,
     modal: null,
     elements: {},
     // Timeline / audio state. Buffers are decoded once per file id and reused
@@ -216,10 +223,11 @@
             </div>
 
             <div class="tab-editor-hint small text-secondary">
-              Клик по строке — добавить ноту, перетаскивание ноты — сдвинуть по сетке
-              1/16. Клик по ноте — выбрать. Dead note (X) звучит в бэкенге, но не
-              участвует в скоринге. Звук здесь — Preview MP3 песни (если загружен);
-              браузерного сэмплера банка гитары пока нет.
+              Клик по ноте — выбрать. Клик по пустому месту в табах — точка старта
+              (с какого места играть). «B» — режим добавления нот: клик по строке
+              ставит ноту, повторное «B» возвращает в режим воспроизведения.
+              Space — пауза/продолжить, R — с начала, Esc — выйти из добавления.
+              Dead note (X) звучит записанным щелчком струны и не участвует в скоринге.
             </div>
 
             <div class="tab-editor-scroll" id="tabEditorScroll">
@@ -245,7 +253,8 @@
                 <input type="range" id="tlVolume" min="0" max="100" value="80"
                        class="tl-volume" aria-label="Громкость таймлайна">
                 <span class="small text-secondary" id="tlStatus">звук не загружен</span>
-                <span class="badge-soft ms-auto" id="tlStart">Старт: такт 1 • доля 1</span>
+                <span class="badge-soft" id="tabEditorMode">РЕЖИМ: ВОСПРОИЗВЕДЕНИЕ</span>
+                <span class="badge-soft" id="tlStart">Старт: такт 1 • доля 1</span>
               </div>
               <div class="tl-body">
                 <div class="tl-labels" id="tlLabels"></div>
@@ -259,6 +268,8 @@
                 чтобы начать песню позже (например, с 4-го такта): все ноты чарта
                 сдвинутся вместе, а интро стемов останется на месте. Shift — шаг
                 целым тактом. Сохранение сдвигает ноты и перегенерирует MIDI.
+                Space — пауза/продолжить, R — играть с выбранного места, B — режим
+                добавления нот, клик по табам — новая точка старта.
               </div>
             </div>
           </div>
@@ -300,6 +311,7 @@
       tlVolume: byId("tlVolume"),
       tlStatus: byId("tlStatus"),
       tlStart: byId("tlStart"),
+      mode: byId("tabEditorMode"),
       tlLabels: byId("tlLabels"),
       tlScroll: byId("tlScroll"),
       tlSvg: byId("tlSvg"),
@@ -368,7 +380,7 @@
     el.zoomOut.addEventListener("click", () => setZoom(1 / 1.2));
     el.preview.addEventListener("click", () => togglePreview());
     el.play.addEventListener("click", () => toggleGuitarOnly());
-    el.tlPlay.addEventListener("click", () => playTimeline());
+    el.tlPlay.addEventListener("click", () => playTimeline(state.playStartBeat));
     el.tlStop.addEventListener("click", () => stopAllAudio());
     el.tlVolume.addEventListener("input", () => {
       setMasterVolume(Number(el.tlVolume.value) / 100);
@@ -377,6 +389,14 @@
     el.tlSvg.addEventListener("pointermove", onTimelinePointerMove);
     el.tlSvg.addEventListener("pointerup", onTimelinePointerUp);
     el.tlSvg.addEventListener("pointercancel", onTimelinePointerUp);
+
+    // The tab grid and the timeline share one beat scale: scrolling either one
+    // moves the other, with a guard so the mirrored event does not bounce back.
+    el.scroll.addEventListener("scroll", () => syncScrollFrom(el.scroll, el.tlScroll));
+    el.tlScroll.addEventListener("scroll", () => syncScrollFrom(el.tlScroll, el.scroll));
+
+    // Transport shortcuts (Space / R / B / Esc), active while the modal is open.
+    document.addEventListener("keydown", onEditorKeyDown);
 
     el.svg.addEventListener("pointerdown", onPointerDown);
     el.svg.addEventListener("pointermove", onPointerMove);
@@ -628,10 +648,30 @@
       }
     }
 
+    // Start marker: where Space/R playback begins. Distinct from the gold
+    // playhead so the "play from" position is always visible.
+    {
+      const startX = noteX(state.playStartBeat || 0);
+      parts.push(
+        `<line id="tabStartMarker" x1="${startX}" y1="${TOP - 14}" x2="${startX}"
+               y2="${stringY(5) + 16}" stroke="#4fd1c5" stroke-width="1.5"
+               stroke-dasharray="4 3"></line>`
+      );
+    }
+
+    // Playhead: the same gold line the game draws ahead of the notes. It is
+    // last in the SVG, so it is painted over every note, and moved by
+    // movePlayhead() without re-rendering the grid.
+    parts.push(
+      `<line id="tabPlayhead" x1="0" y1="${TOP - 16}" x2="0" y2="${stringY(5) + 18}"
+             stroke="#ffc107" stroke-width="2" style="display:none"></line>`
+    );
+
     el.svg.setAttribute("width", String(Math.round(width)));
     el.svg.setAttribute("height", String(Math.round(height)));
     el.svg.setAttribute("viewBox", `0 0 ${Math.round(width)} ${Math.round(height)}`);
     el.svg.innerHTML = parts.join("");
+    if (state.lastPlayheadBeat != null) movePlayhead(state.lastPlayheadBeat);
 
     syncToolbar();
     updateFooter();
@@ -730,9 +770,12 @@
 
   function setZoom(factor) {
     state.zoom = Math.max(0.5, Math.min(2.5, (state.zoom || 1) * factor));
-    // A simple width change keeps the SVG layout readable without a second
-    // layout pass: the note positions are multiplied by the zoom.
+    // Both views share the same beat scale, so zooming keeps them aligned.
     render();
+    drawTimeline();
+    if (state.timeline.transport && state.lastPlayheadBeat != null) {
+      movePlayhead(state.lastPlayheadBeat);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -776,13 +819,20 @@
       return;
     }
 
-    // Empty staff: add a note at the snapped beat and the clicked string.
+    // Empty staff: in Add mode a click adds a note; in Play mode it moves the
+    // start position (a click during playback parks the transport there).
     if (point.x < LEFT - 10 || point.y < TOP - STRING_GAP / 2) return;
+    const beat = snapBeat((point.x - LEFT) / pixelsPerBeat());
+
+    if (!state.addMode) {
+      setPlayStart(beat);
+      return;
+    }
+
     const string = Math.max(
       0,
       Math.min(5, Math.round((point.y - TOP) / STRING_GAP))
     );
-    const beat = snapBeat((point.x - LEFT) / pixelsPerBeat());
     addNote(string, beat);
   }
 
@@ -1437,25 +1487,33 @@
       }
     },
 
-    /** Schedules the whole guitar line at an absolute AudioContext time. */
-    playChart(chart, startTime) {
+    /** Schedules the whole guitar line at an absolute AudioContext time,
+        starting at ``fromBeat`` (seek). Notes already sounding at the seek
+        point are skipped: a sample cannot be entered mid-attack. */
+    playChart(chart, startTime, fromBeat) {
       const ctx = audioContext();
       this.stop();
 
       const secondsForBeat = makeBeatToSeconds(chart);
+      const from = Math.max(0, Number(fromBeat) || 0);
+      const fromSeconds = secondsForBeat(from);
       const notes = chart.notes
         .slice()
         .sort((a, b) => a.start_beat - b.start_beat);
       let lastEnd = startTime;
 
       for (const note of notes) {
+        const startBeat = Number(note.start_beat) || 0;
+        const durationBeats = Number(note.duration_beats) || 0.25;
+        if (startBeat + durationBeats <= from + 1e-6) continue;
+        if (startBeat < from - 1e-6) continue;
+
         const dead = Boolean(note.dead) || note.technique === "dead";
         const midi = this.noteMidi(chart, note);
-        const t = startTime + secondsForBeat(Number(note.start_beat) || 0);
+        const t = startTime + secondsForBeat(startBeat) - fromSeconds;
         const duration = Math.max(
           0.05,
-          secondsForBeat((Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0.25))
-            - secondsForBeat(Number(note.start_beat) || 0)
+          secondsForBeat(startBeat + durationBeats) - secondsForBeat(startBeat)
         );
 
         if (dead) {
@@ -1605,11 +1663,10 @@
 
   // --- DAW timeline -------------------------------------------------------
   const TL = {
-    pxPerBeat: 18,
-    rulerH: 22,
-    laneH: 30,
-    gap: 3,
-    tabsH: 34,
+    rulerH: 24,
+    laneH: 56,
+    gap: 4,
+    tabsH: 48,
     rightPad: 24,
   };
 
@@ -1693,7 +1750,7 @@
     const total = timelineTotalBeats();
     state.timeline.totalBeats = total;
     const bar = beatsPerMeasure();
-    const px = TL.pxPerBeat;
+    const px = pixelsPerBeat();
     const width = Math.max(240, total * px + TL.rightPad);
     const height = timelineTabsTop() + TL.tabsH + 8;
     const parts = [];
@@ -1769,8 +1826,9 @@
       const x = start * px;
       const w = Math.max(3, duration * px);
       const stringRow = Math.max(0, Math.min(5, Number(note.string) || 0));
-      const h = 4;
-      const y = tabsTop + 5 + stringRow * 5;
+      // The lane is tall enough for one row per string, like a compact tab.
+      const h = 5;
+      const y = tabsTop + 6 + stringRow * 7;
       parts.push(
         `<rect x="${x.toFixed(1)}" y="${y}" width="${w.toFixed(1)}" height="${h}" rx="1.5"
                fill="${noteBlockColour(note)}" opacity="0.9"><title>${escapeHtml(
@@ -1784,6 +1842,13 @@
     );
 
     // Playhead (moved by the animation frame without re-rendering).
+    {
+      const startX = (state.playStartBeat || 0) * px;
+      parts.push(
+        `<line id="tlStartMarker" x1="${startX}" y1="2" x2="${startX}" y2="${height - 4}"
+               stroke="#4fd1c5" stroke-width="1.5" stroke-dasharray="4 3"></line>`
+      );
+    }
     parts.push(
       `<line id="tlPlayhead" x1="0" y1="2" x2="0" y2="${height - 4}"
              stroke="#ffc107" stroke-width="1.5" style="display:none"></line>`
@@ -1906,30 +1971,67 @@
   }
 
   function movePlayhead(beat) {
+    const clamped = Math.max(0, beat);
+    state.lastPlayheadBeat = clamped;
+
+    // Tab grid: the same gold line the game uses, over the tablature.
+    const tabLine = document.getElementById("tabPlayhead");
+    if (tabLine) {
+      const tabX = noteX(clamped);
+      tabLine.setAttribute("x1", String(tabX));
+      tabLine.setAttribute("x2", String(tabX));
+      tabLine.style.display = "";
+      autoScrollView(state.elements.scroll, tabX);
+    }
+
+    // Timeline: one vertical line through the ruler, audio lanes and TABS.
     const line = document.getElementById("tlPlayhead");
-    if (!line) return;
-    const x = Math.max(0, beat * TL.pxPerBeat);
-    line.setAttribute("x1", String(x));
-    line.setAttribute("x2", String(x));
-    line.style.display = "";
-    const view = state.elements.tlScroll;
-    if (view && (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 48)) {
+    if (line) {
+      const x = clamped * pixelsPerBeat();
+      line.setAttribute("x1", String(x));
+      line.setAttribute("x2", String(x));
+      line.style.display = "";
+      autoScrollView(state.elements.tlScroll, x);
+    }
+  }
+
+  function autoScrollView(view, x) {
+    if (!view || !Number.isFinite(x)) return;
+    if (x < view.scrollLeft || x > view.scrollLeft + view.clientWidth - 48) {
       view.scrollLeft = Math.max(0, x - view.clientWidth * 0.4);
     }
   }
 
+  //: Mirror horizontal scroll between the two views (different pixel widths).
+  let scrollSyncLock = false;
+
+  function syncScrollFrom(source, target) {
+    if (scrollSyncLock || !source || !target) return;
+    scrollSyncLock = true;
+    const sourceMax = Math.max(1, source.scrollWidth - source.clientWidth);
+    const ratio = source.scrollLeft / sourceMax;
+    target.scrollLeft = ratio * Math.max(0, target.scrollWidth - target.clientWidth);
+    window.requestAnimationFrame(() => {
+      scrollSyncLock = false;
+    });
+  }
+
   function hidePlayhead() {
+    state.lastPlayheadBeat = null;
+    const tabLine = document.getElementById("tabPlayhead");
+    if (tabLine) tabLine.style.display = "none";
     const line = document.getElementById("tlPlayhead");
     if (line) line.style.display = "none";
   }
 
-  function startPlayhead(secondsToBeat) {
+  function startPlayhead(secondsToBeat, fromBeat) {
     cancelAnimationFrame(state.timeline.raf);
+    const origin = Math.max(0, Number(fromBeat) || 0);
     const tick = () => {
       const transport = state.timeline.transport;
       if (!transport || !transport.playing) return;
       const elapsed = audioContext().currentTime - transport.startAt;
-      movePlayhead(secondsToBeat(Math.max(0, elapsed)));
+      movePlayhead(origin + secondsToBeat(Math.max(0, elapsed)));
       if (elapsed > transport.endSeconds + 0.3) {
         stopAllAudio();
         setTimelineStatus("готово");
@@ -1940,9 +2042,10 @@
     state.timeline.raf = requestAnimationFrame(tick);
   }
 
-  async function playTimeline() {
+  async function playTimeline(fromBeat) {
     if (!state.chart || state.busy) return;
     const el = state.elements;
+    const from = Math.max(0, Number(fromBeat) || 0);
     el.tlPlay.disabled = true;
     stopAllAudio();
     try {
@@ -1957,23 +2060,28 @@
         await GuitarSampler.preload(state.chart);
       }
 
+      const secondsForBeat = makeBeatToSeconds(state.chart);
+      const secondsToBeat = makeSecondsToBeat(state.chart);
+      const fromSeconds = secondsForBeat(from);
       const startAt = ctx.currentTime + 0.15;
       const sources = [];
       let endSeconds = 0;
 
       for (const lane of state.timeline.lanes) {
         if (!lane.buffer) continue;
+        // A seek starts every stem at the same musical position; a stem that
+        // already ended before the start point is skipped.
+        if (fromSeconds >= lane.buffer.duration) continue;
         const source = ctx.createBufferSource();
         source.buffer = lane.buffer;
         const gain = ctx.createGain();
         gain.gain.value = state.timeline.audioMode === "instrumental" ? 0.9 : 0.55;
         source.connect(gain).connect(Audio.master);
-        source.start(startAt);
+        source.start(startAt, fromSeconds);
         sources.push(source);
-        endSeconds = Math.max(endSeconds, lane.buffer.duration);
+        endSeconds = Math.max(endSeconds, lane.buffer.duration - fromSeconds);
       }
 
-      const secondsForBeat = makeBeatToSeconds(state.chart);
       let chartSeconds = 0;
       for (const note of state.chart.notes) {
         chartSeconds = Math.max(
@@ -1983,20 +2091,25 @@
           )
         );
       }
-      endSeconds = Math.max(endSeconds, chartSeconds);
+      endSeconds = Math.max(endSeconds, chartSeconds - fromSeconds);
 
-      if (withGuitar) GuitarSampler.playChart(state.chart, startAt);
+      if (withGuitar) GuitarSampler.playChart(state.chart, startAt, from);
 
       state.timeline.transport = {
         startAt,
         sources,
         playing: true,
         endSeconds,
+        fromBeat: from,
+        secondsToBeat,
+        kind: "timeline",
       };
+      state.pausedBeat = null;
+      state.pausedKind = null;
       el.tlStop.disabled = false;
       el.tlPlay.classList.add("active");
       setTimelineStatus(withGuitar ? "играет: аудио + гитара" : "играет: аудио");
-      startPlayhead(makeSecondsToBeat(state.chart));
+      startPlayhead(secondsToBeat, from);
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
@@ -2004,24 +2117,187 @@
     }
   }
 
+  /** Space: pause the running transport, resume a paused one, or start. */
+  function pauseTransport() {
+    const transport = state.timeline.transport;
+    if (!transport) return false;
+    const elapsed = audioContext().currentTime - transport.startAt;
+    const beat = Math.max(
+      0,
+      transport.fromBeat + transport.secondsToBeat(Math.max(0, elapsed))
+    );
+    stopAllAudio();
+    state.pausedBeat = beat;
+    state.pausedKind = transport.kind || "timeline";
+    movePlayhead(beat);
+    setTimelineStatus("пауза — Space продолжит");
+    return true;
+  }
+
+  function togglePlayback() {
+    if (!state.chart) return;
+    if (state.timeline.transport) {
+      pauseTransport();
+      return;
+    }
+    const from = state.pausedBeat != null ? state.pausedBeat : state.playStartBeat;
+    // Resume the transport the player paused: a guitar-only run must not
+    // suddenly start the stems.
+    if (state.pausedKind === "guitar") {
+      startGuitarOnly(from);
+      return;
+    }
+    playTimeline(from);
+  }
+
+  /** R: restart from the chosen start position and play from there. */
+  function restartPlayback() {
+    if (!state.chart) return;
+    const wasPlaying = Boolean(state.timeline.transport);
+    stopAllAudio();
+    state.playStartBeat = Math.max(0, state.playStartBeat || 0);
+    state.pausedBeat = state.playStartBeat;
+    state.pausedKind = null;
+    render();
+    drawTimeline();
+    movePlayhead(state.playStartBeat);
+
+    if (wasPlaying) {
+      playTimeline(state.playStartBeat);
+    } else {
+      setTimelineStatus("старт: играем отсюда (Space)");
+    }
+  }
+
+  function setAddMode(enabled) {
+    const next = Boolean(enabled);
+    if (state.addMode === next) return;
+    state.addMode = next;
+    const el = state.elements;
+    if (el.mode) {
+      el.mode.textContent = next ? "РЕЖИМ: ДОБАВЛЕНИЕ" : "РЕЖИМ: ВОСПРОИЗВЕДЕНИЕ";
+    }
+    el.wrapper.classList.toggle("tab-editor-add-mode", next);
+
+    if (!next) {
+      // Leaving Add mode parks the transport on the Play start position, as
+      // requested: the next Space/R starts exactly there.
+      stopAllAudio();
+      state.pausedBeat = state.playStartBeat;
+      state.pausedKind = null;
+      render();
+      drawTimeline();
+      movePlayhead(state.playStartBeat);
+      setTimelineStatus("режим воспроизведения");
+    } else {
+      setTimelineStatus("режим добавления: клик по строке ставит ноту");
+    }
+  }
+
+  function setPlayStart(beat) {
+    const snapped = Math.max(0, Number(beat) || 0);
+    stopAllAudio();
+    state.playStartBeat = snapped;
+    state.pausedBeat = null;
+    state.pausedKind = null;
+    render();
+    drawTimeline();
+    movePlayhead(snapped);
+    setTimelineStatus("точка старта выбрана — Space играет отсюда");
+  }
+
+  function isEditorOpen() {
+    const wrapper = state.elements.wrapper;
+    return Boolean(wrapper && wrapper.classList.contains("show"));
+  }
+
+  function isTypingTarget(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select"
+      || Boolean(target.isContentEditable);
+  }
+
+  function onEditorKeyDown(event) {
+    if (!isEditorOpen() || isTypingTarget(event.target)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (event.code === "Space" || event.key === " ") {
+      event.preventDefault();
+      togglePlayback();
+      return;
+    }
+    // R / К (Russian layout): restart from the chosen start.
+    if (event.key === "r" || event.key === "R" || event.key === "к" || event.key === "К") {
+      event.preventDefault();
+      restartPlayback();
+      return;
+    }
+    // B / И: toggle the add-note mode.
+    if (event.key === "b" || event.key === "B" || event.key === "и" || event.key === "И") {
+      event.preventDefault();
+      setAddMode(!state.addMode);
+      return;
+    }
+    if (event.key === "Escape" && state.addMode) {
+      event.preventDefault();
+      setAddMode(false);
+    }
+  }
+
   async function toggleGuitarOnly() {
     const el = state.elements;
     if (!state.chart) return;
-    if (GuitarSampler.sources.length) {
-      GuitarSampler.stop();
-      el.play.classList.remove("active");
+    // Any running transport (stems and/or guitar) stops on the second click.
+    if (state.timeline.transport || GuitarSampler.sources.length) {
+      stopAllAudio();
       return;
     }
-    // One transport at a time: the guitar-only button replaces timeline audio.
-    if (state.timeline.transport) stopAllAudio();
+    await startGuitarOnly(state.playStartBeat);
+  }
+
+  /** Guitar-only transport from ``fromBeat``; shares the playhead machinery. */
+  async function startGuitarOnly(fromBeat) {
+    const el = state.elements;
+    if (!state.chart) return;
     el.play.disabled = true;
     try {
       await GuitarSampler.ensure();
       await GuitarSampler.preload(state.chart);
       const ctx = audioContext();
-      GuitarSampler.playChart(state.chart, ctx.currentTime + 0.1);
+      const startAt = ctx.currentTime + 0.1;
+      const from = Math.max(0, Number(fromBeat) || 0);
+      GuitarSampler.playChart(state.chart, startAt, from);
+
+      // Same transport shape as the timeline playback, so the gold playhead
+      // runs over the tab grid and the DAW lanes and Stop works.
+      const secondsForBeat = makeBeatToSeconds(state.chart);
+      const secondsToBeat = makeSecondsToBeat(state.chart);
+      const fromSeconds = secondsForBeat(from);
+      let chartSeconds = 0;
+      for (const note of state.chart.notes) {
+        chartSeconds = Math.max(
+          chartSeconds,
+          secondsForBeat(
+            (Number(note.start_beat) || 0) + (Number(note.duration_beats) || 0)
+          )
+        );
+      }
+      state.timeline.transport = {
+        startAt,
+        sources: [],
+        playing: true,
+        endSeconds: Math.max(0.2, chartSeconds - fromSeconds),
+        fromBeat: from,
+        secondsToBeat,
+        kind: "guitar",
+      };
+      state.pausedBeat = null;
+      state.pausedKind = null;
+      el.tlStop.disabled = false;
       el.play.classList.add("active");
       setTimelineStatus("гитара играет");
+      startPlayhead(secondsToBeat, from);
     } catch (error) {
       setTimelineStatus(error.message, true);
     } finally {
@@ -2098,7 +2374,7 @@
     if (!drag) return;
     const rect = state.elements.tlSvg.getBoundingClientRect();
     const x = event.clientX - rect.left;
-    const beats = (x - drag.startX) / TL.pxPerBeat;
+    const beats = (x - drag.startX) / pixelsPerBeat();
     const snap = event.shiftKey ? beatsPerMeasure() : 0.25;
     const delta = Math.round(beats / snap) * snap;
     if (Math.abs(delta - drag.applied) < 0.001) return;
@@ -2127,6 +2403,15 @@
     state.selectedId = null;
     state.dirty = false;
     state.zoom = 1;
+    state.playStartBeat = 0;
+    state.pausedBeat = null;
+    state.pausedKind = null;
+    state.addMode = false;
+    state.lastPlayheadBeat = null;
+    if (state.elements.mode) {
+      state.elements.mode.textContent = "РЕЖИМ: ВОСПРОИЗВЕДЕНИЕ";
+    }
+    state.elements.wrapper.classList.remove("tab-editor-add-mode");
     state.timeline = {
       lanes: [],
       buffers: new Map(),
