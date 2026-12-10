@@ -26,6 +26,9 @@ from app.schemas.statistics import (
     StatisticsOverview,
     StatisticsUserExclusion,
     StatisticsUserExclusionUpdate,
+    StatisticsUserGameItem,
+    StatisticsUserGameList,
+    StatisticsUserGameScore,
     StatisticsUserItem,
     StatisticsUserList,
     UserPlatform,
@@ -55,6 +58,20 @@ SESSION_SECONDS = func.greatest(
 
 def _window_start(days: int) -> datetime:
     return datetime.now(timezone.utc) - timedelta(days=days)
+
+
+def _attempt_seconds(started_at: datetime, finished_at: datetime | None) -> int | None:
+    """Whole seconds of one attempt, or ``None`` while it is still running.
+
+    The two columns are ``TIMESTAMP WITH TIME ZONE``; the ``tzinfo`` guard only
+    keeps a row written by an external tool from raising on a mixed-naive
+    subtraction. A clock shift never produces a negative duration.
+    """
+    if finished_at is None:
+        return None
+    start = started_at if started_at.tzinfo is not None else started_at.replace(tzinfo=timezone.utc)
+    end = finished_at if finished_at.tzinfo is not None else finished_at.replace(tzinfo=timezone.utc)
+    return max(0, int(round((end - start).total_seconds())))
 
 
 def _included_user_ids():
@@ -521,6 +538,155 @@ def update_user_statistics_exclusion(
 
     return StatisticsUserExclusion(
         user_id=user.id, statistics_excluded=bool(user.statistics_excluded)
+    )
+
+
+@router.get(
+    "/users/{user_id}/games",
+    response_model=StatisticsUserGameList,
+    summary="One account's game history",
+)
+def statistics_user_games(
+    user_id: UUID,
+    mode: Literal["normal", "daily", "preview", "practice"] | None = Query(
+        default=None,
+        description="Only attempts of this game mode; omit for the whole history",
+    ),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> StatisticsUserGameList:
+    """Attempts of one account, newest first, with the song and the result.
+
+    Two outer joins keep this a single statement per page: ``songs`` (the
+    attempt stays even when its song was archived, and ``song_archived`` tells
+    the panel why it is missing from the catalogue) and ``scores`` (an attempt
+    that was started but never finished has no score, so every score field is
+    ``None`` instead of a misleading zero). The song join is optional only for
+    defence in depth — ``game_sessions.song_id`` is ``ON DELETE RESTRICT``.
+
+    Ordering is ``started_at DESC, id DESC``: the id breaks ties between
+    attempts that began in the same instant, so paging never repeats or skips
+    a row where the database timestamps are not unique.
+
+    ``total`` counts the same filtered rows as ``items``, so the pager can
+    always tell whether another page exists.
+
+    ``statistics_excluded`` is deliberately **not** applied here. The flag only
+    keeps an account (friends, admin, test players) out of the aggregates —
+    the overview counters and the per-game table. An administrator opening the
+    card of such an account must still see its history, otherwise the flag
+    would look like data loss and the exclusion could not be checked.
+
+    Personal data is not part of this answer: the account is identified by
+    ``user_id`` only, and login/email/IP stay in ``GET /admin/statistics/users``.
+    """
+    if db.get(User, user_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="user_not_found"
+        )
+
+    conditions = [GameSession.user_id == user_id]
+    if mode is not None:
+        conditions.append(GameSession.mode == mode)
+
+    stmt = (
+        select(
+            GameSession.id.label("session_id"),
+            GameSession.started_at,
+            GameSession.finished_at,
+            GameSession.mode,
+            GameSession.speed_percent,
+            GameSession.status,
+            Song.id.label("song_id"),
+            Song.slug.label("song_slug"),
+            Song.title.label("song_title"),
+            Song.artist.label("song_artist"),
+            Song.difficulty.label("song_difficulty"),
+            Song.archived_at.label("song_archived_at"),
+            # Present only when the attempt was finished; every other score
+            # column below is then ``NULL`` as well.
+            Score.id.label("score_id"),
+            Score.score_points,
+            Score.normalized_score,
+            Score.accuracy_percent,
+            Score.max_combo,
+            Score.perfect_count,
+            Score.good_count,
+            Score.miss_count,
+            Score.completion_percent,
+            Score.avg_timing_error_ms,
+            Score.notes_total,
+            Score.notes_played,
+            Score.created_at.label("score_created_at"),
+        )
+        .select_from(GameSession)
+        .outerjoin(Song, Song.id == GameSession.song_id)
+        .outerjoin(Score, Score.session_id == GameSession.id)
+        .where(*conditions)
+        .order_by(GameSession.started_at.desc(), GameSession.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    rows = db.execute(stmt).all()
+
+    total = db.scalar(select(func.count(GameSession.id)).where(*conditions)) or 0
+
+    items = []
+    for row in rows:
+        score = None
+        if row.score_id is not None:
+            score = StatisticsUserGameScore(
+                score_points=int(row.score_points or 0),
+                normalized_score=(
+                    int(row.normalized_score)
+                    if row.normalized_score is not None
+                    else None
+                ),
+                accuracy=float(row.accuracy_percent or 0.0),
+                max_combo=int(row.max_combo or 0),
+                perfect=int(row.perfect_count or 0),
+                good=int(row.good_count or 0),
+                miss=int(row.miss_count or 0),
+                completion=float(row.completion_percent or 0.0),
+                avg_timing_error_ms=(
+                    float(row.avg_timing_error_ms)
+                    if row.avg_timing_error_ms is not None
+                    else None
+                ),
+                notes_total=row.notes_total,
+                notes_played=row.notes_played,
+                # ``scores.created_at`` is NOT NULL with a server default; the
+                # start of the attempt is a harmless fallback for a row written
+                # before that default existed.
+                created_at=row.score_created_at or row.started_at,
+            )
+        items.append(
+            StatisticsUserGameItem(
+                session_id=row.session_id,
+                started_at=row.started_at,
+                finished_at=row.finished_at,
+                duration_seconds=_attempt_seconds(row.started_at, row.finished_at),
+                mode=row.mode,
+                speed_percent=int(row.speed_percent or 100),
+                status=row.status,
+                song_id=row.song_id,
+                song_slug=row.song_slug,
+                song_title=row.song_title,
+                song_artist=row.song_artist,
+                song_difficulty=row.song_difficulty,
+                song_archived=row.song_archived_at is not None,
+                score=score,
+            )
+        )
+
+    return StatisticsUserGameList(
+        user_id=user_id,
+        items=items,
+        total=int(total),
+        limit=limit,
+        offset=offset,
     )
 
 

@@ -1969,6 +1969,72 @@ code {
   min-width: 0;
 }
 
+/* «История игр» inside the account card (admin-statistics.js). The table is
+   wider than the modal, so it scrolls horizontally inside its own wrapper and
+   the modal keeps its vertical scroll. */
+.stats-games-controls {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.6rem;
+}
+
+.stats-games-controls .form-select {
+  width: auto;
+  min-width: 10rem;
+}
+
+.stats-games-wrap {
+  border: 1px solid var(--gb-border);
+  border-radius: 0.65rem;
+}
+
+.stats-games-table {
+  font-size: 0.78rem;
+  min-width: 48rem;
+}
+
+.stats-games-table th {
+  color: var(--gb-muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.stats-games-table td,
+.stats-games-table th {
+  padding: 0.4rem 0.55rem;
+}
+
+.stats-games-song {
+  min-width: 9rem;
+}
+
+.stats-games-song-title {
+  color: #eef4fa;
+  font-weight: 600;
+}
+
+.stats-games-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.02rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #9fb0c0;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.stats-games-pager {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0 0;
+  border-top: 1px solid var(--gb-border);
+}
+
 /* Artwork slots (admin-artwork.js): preview of the three administrator images. */
 .artwork-preview {
   position: relative;

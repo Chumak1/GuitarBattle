@@ -204,3 +204,67 @@ class StatisticsGameItem(BaseModel):
 class StatisticsGameList(BaseModel):
     items: list[StatisticsGameItem]
     total: int
+
+
+class StatisticsUserGameScore(BaseModel):
+    """Result of one finished attempt, straight from its ``scores`` row.
+
+    Nothing is recomputed: the panel shows the same numbers the player's
+    profile and the leaderboard are built from. ``normalized_score`` stays
+    ``NULL`` for unranked attempts (preview, practice, test songs) and for rows
+    written before migration 0030, exactly like the player-facing endpoints.
+    """
+
+    score_points: int
+    normalized_score: int | None = None
+    accuracy: float
+    max_combo: int
+    perfect: int
+    good: int
+    miss: int
+    completion: float
+    avg_timing_error_ms: float | None = None
+    notes_total: int | None = None
+    notes_played: int | None = None
+    created_at: datetime
+
+
+class StatisticsUserGameItem(BaseModel):
+    """One attempt of one account, newest first in
+    :class:`StatisticsUserGameList`.
+
+    An attempt that was started but never finished has no score: ``score`` is
+    ``None``, ``finished_at``/``duration_seconds`` are ``None`` and the mode,
+    speed and status fields still describe it. The song columns are nullable
+    only for defence in depth (``game_sessions.song_id`` is ``ON DELETE
+    RESTRICT``); an archived song keeps its row and therefore still renders
+    its title, with ``song_archived = True``.
+    """
+
+    session_id: UUID
+    started_at: datetime
+    finished_at: datetime | None = None
+    #: ``finished_at - started_at`` in whole seconds, clamped at zero.
+    #: ``NULL`` while the attempt is unfinished, never ``0`` for a real run.
+    duration_seconds: int | None = None
+    #: ``normal``, ``daily``, ``preview`` or ``practice`` (see ``game_sessions``).
+    mode: str
+    speed_percent: int
+    status: str
+    song_id: UUID | None = None
+    song_slug: str | None = None
+    song_title: str | None = None
+    song_artist: str | None = None
+    song_difficulty: int | None = None
+    song_archived: bool = False
+    score: StatisticsUserGameScore | None = None
+
+
+class StatisticsUserGameList(BaseModel):
+    """One page of an account's game history."""
+
+    user_id: UUID
+    items: list[StatisticsUserGameItem]
+    total: int
+    limit: int
+    offset: int

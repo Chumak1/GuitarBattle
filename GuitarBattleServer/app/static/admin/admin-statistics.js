@@ -16,6 +16,29 @@
   const PAGE_SIZE = 50;
   const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
+  // One page of the «История игр» table inside the account card. Smaller than
+  // the account page because the rows are taller (song, result and status).
+  const GAMES_PAGE_SIZE = 20;
+  // ``mode`` values stored by POST /games/sessions. "Practice on the daily
+  // song" is stored as "normal"; "practice" is the Practice-section run.
+  const GAME_MODES = [
+    ["", "Все режимы"],
+    ["normal", "Обычная"],
+    ["daily", "Ежедневная"],
+    ["preview", "Превью"],
+    ["practice", "Практика"],
+  ];
+  const GAME_MODE_LABELS = {
+    normal: "Обычная",
+    daily: "Ежедневная",
+    preview: "Превью",
+    practice: "Практика",
+  };
+  const GAME_STATUS_LABELS = {
+    finished: "завершена",
+    started: "не завершена",
+  };
+
   // Columns the API can sort by; text columns start ascending, numbers and
   // dates descending. "Последний запуск" is display-only because the API enum
   // has no last_launch sort key.
@@ -57,6 +80,17 @@
       data: null,
       requestId: 0,
       busy: false,
+      // Game history of the open card: its own pager, mode filter and request
+      // id, so paging the history never reloads the aggregates (and vice
+      // versa).
+      games: {
+        items: [],
+        total: 0,
+        offset: 0,
+        mode: "",
+        requestId: 0,
+        loading: false,
+      },
     },
   };
 
@@ -193,6 +227,21 @@
     return (
       new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(number) + " %"
     );
+  }
+
+  /* Duration of a single attempt. ``null`` means "still running", which is not
+   * the same as "0 seconds" and must not read like a broken run. */
+  function formatDuration(seconds) {
+    if (seconds == null) return "—";
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (total < 60) return total + " с";
+    const minutes = Math.floor(total / 60);
+    if (minutes < 60) {
+      return minutes + ":" + String(total % 60).padStart(2, "0");
+    }
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? hours + " ч " + rest + " мин" : hours + " ч";
   }
 
   function relativeTime(value) {
@@ -618,6 +667,7 @@
       // The card of a deleted account cannot be refreshed any more.
       if (state.detail.userId === String(user.user_id)) {
         state.detail.requestId += 1;
+        resetUserGames();
         state.detail.userId = "";
         state.detail.data = null;
         window.bootstrap?.Modal?.getInstance(el("statsUserModal"))?.hide();
@@ -888,6 +938,231 @@
     );
   }
 
+  /* ---------- game history of one account ---------- */
+  /* Separate request from the overview: the history is paginated and filtered
+   * on its own, so the aggregates are not re-fetched on every page. */
+
+  function detailGamesShell() {
+    const options = GAME_MODES.map(
+      ([value, label]) =>
+        '<option value="' + escapeHtml(value) + '">' + escapeHtml(label) + "</option>",
+    ).join("");
+    return (
+      '<section class="stats-detail-block stats-games" id="statsUserGames">' +
+      '<div class="stats-detail-head">' +
+      '<div class="stats-detail-title">История игр</div>' +
+      '<div class="stats-detail-sub" id="statsUserGamesNote">Загрузка…</div>' +
+      "</div>" +
+      '<div class="stats-games-controls">' +
+      '<select id="statsUserGamesMode" class="form-select form-select-sm" ' +
+      'aria-label="Фильтр истории по режиму">' +
+      options +
+      "</select>" +
+      "</div>" +
+      '<div class="stats-games-wrap table-responsive">' +
+      '<table class="table stats-games-table align-middle mb-0">' +
+      "<thead><tr>" +
+      '<th scope="col">Дата</th>' +
+      '<th scope="col">Песня</th>' +
+      '<th scope="col">Режим</th>' +
+      '<th scope="col" class="text-end">Очки</th>' +
+      '<th scope="col" class="text-end">Точность</th>' +
+      '<th scope="col" class="text-end">Комбо</th>' +
+      '<th scope="col" class="text-end" title="perfect / good / miss">P / G / M</th>' +
+      '<th scope="col" class="text-end">Прогресс</th>' +
+      '<th scope="col" class="text-end">Длительность</th>' +
+      '<th scope="col">Статус</th>' +
+      "</tr></thead>" +
+      '<tbody id="statsUserGamesBody">' +
+      '<tr><td colspan="10" class="table-loading">' +
+      '<span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>' +
+      "</tbody></table></div>" +
+      '<div class="stats-pager stats-games-pager">' +
+      '<button id="statsUserGamesPrev" class="btn btn-sm btn-outline-light" type="button" disabled>' +
+      '<i class="bi bi-chevron-left me-1"></i>Назад</button>' +
+      '<span id="statsUserGamesPagerInfo" class="stats-pager-info">—</span>' +
+      '<button id="statsUserGamesNext" class="btn btn-sm btn-outline-light" type="button" disabled>' +
+      'Вперёд<i class="bi bi-chevron-right ms-1"></i></button>' +
+      "</div>" +
+      "</section>"
+    );
+  }
+
+  function gameSongCell(game) {
+    if (!game.song_title && !game.song_slug) {
+      return '<span class="stats-mode-empty">—</span>';
+    }
+    const title = game.song_title || game.song_slug;
+    const meta = [
+      game.song_artist,
+      game.song_difficulty == null ? "" : "сложность " + game.song_difficulty,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const archived = game.song_archived
+      ? '<span class="stats-games-badge" title="Песня в архиве: результат сохранён">архив</span>'
+      : "";
+    return (
+      '<div class="stats-games-song">' +
+      '<span class="stats-games-song-title">' + escapeHtml(title) + "</span>" + archived +
+      (meta ? '<div class="stats-mono">' + escapeHtml(meta) + "</div>" : "") +
+      "</div>"
+    );
+  }
+
+  function gameModeCell(game) {
+    const label = GAME_MODE_LABELS[game.mode] || game.mode || "—";
+    const speed = Number(game.speed_percent) || 0;
+    const speedNote =
+      speed && speed !== 100
+        ? '<div class="stats-mono">' + formatNumber(speed) + " % скорости</div>"
+        : "";
+    return '<span class="text-nowrap">' + escapeHtml(label) + "</span>" + speedNote;
+  }
+
+  function gameStatusCell(game) {
+    const finished = game.status === "finished" || Boolean(game.finished_at);
+    const label = GAME_STATUS_LABELS[game.status] || game.status || "—";
+    return (
+      '<span class="stats-activity-state' + (finished ? " is-online" : "") + '">' +
+      escapeHtml(label) +
+      "</span>"
+    );
+  }
+
+  function userGameRow(game) {
+    const score = game.score || null;
+    const empty = '<span class="stats-mode-empty">—</span>';
+    const scoreCell = score
+      ? '<span class="text-nowrap">' + formatNumber(score.score_points) + "</span>" +
+        (score.normalized_score == null
+          ? ""
+          : '<div class="stats-mono" title="Очки, приведённые к полной песне">норм. ' +
+            formatNumber(score.normalized_score) + "</div>")
+      : empty;
+    const notesCell = score
+      ? '<span class="text-nowrap">' + formatNumber(score.perfect) + " / " +
+        formatNumber(score.good) + " / " + formatNumber(score.miss) + "</span>"
+      : empty;
+    // The reason an unfinished attempt has no numbers is worth a tooltip: it
+    // is not a zero result, the client never sent one.
+    const statusTitle = score
+      ? ""
+      : ' title="Игра не завершена: результат не отправлен"';
+
+    return (
+      "<tr" + statusTitle + ">" +
+      '<td><span class="text-nowrap">' + formatDateTime(game.started_at) + "</span></td>" +
+      "<td>" + gameSongCell(game) + "</td>" +
+      "<td>" + gameModeCell(game) + "</td>" +
+      '<td class="text-end">' + scoreCell + "</td>" +
+      '<td class="text-end">' + (score ? formatPercent(score.accuracy) : empty) + "</td>" +
+      '<td class="text-end">' + (score ? formatNumber(score.max_combo) : empty) + "</td>" +
+      '<td class="text-end">' + notesCell + "</td>" +
+      '<td class="text-end">' + (score ? formatPercent(score.completion) : empty) + "</td>" +
+      '<td class="text-end">' + formatDuration(game.duration_seconds) + "</td>" +
+      "<td>" + gameStatusCell(game) + "</td>" +
+      "</tr>"
+    );
+  }
+
+  function renderUserGames() {
+    const body = el("statsUserGamesBody");
+    if (!body) return;
+    const games = state.detail.games;
+
+    if (!games.items.length) {
+      const message = games.mode
+        ? "В этом режиме игр ещё нет."
+        : "Игр пока нет.";
+      body.innerHTML =
+        '<tr><td colspan="10" class="stats-table-empty">' +
+        escapeHtml(message) + "</td></tr>";
+    } else {
+      body.innerHTML = games.items.map(userGameRow).join("");
+    }
+
+    const first = games.total ? games.offset + 1 : 0;
+    const last = Math.min(games.offset + games.items.length, games.total);
+    const note = el("statsUserGamesNote");
+    if (note) {
+      note.textContent = games.total
+        ? "всего: " + formatNumber(games.total) + (games.mode ? " в этом режиме" : "")
+        : "нет записей";
+    }
+    const info = el("statsUserGamesPagerInfo");
+    if (info) info.textContent = first + "–" + last + " из " + formatNumber(games.total);
+    const prev = el("statsUserGamesPrev");
+    if (prev) prev.disabled = games.offset <= 0;
+    const next = el("statsUserGamesNext");
+    if (next) next.disabled = games.offset + games.items.length >= games.total;
+    const select = el("statsUserGamesMode");
+    if (select && select.value !== games.mode) select.value = games.mode;
+  }
+
+  function resetUserGames() {
+    state.detail.games.items = [];
+    state.detail.games.total = 0;
+    state.detail.games.offset = 0;
+    state.detail.games.mode = "";
+    state.detail.games.requestId += 1;
+    state.detail.games.loading = false;
+  }
+
+  async function loadUserGames() {
+    const userId = state.detail.userId;
+    if (!userId) return;
+    const games = state.detail.games;
+    const requestId = ++games.requestId;
+    games.loading = true;
+    const body = el("statsUserGamesBody");
+    if (body) {
+      body.innerHTML =
+        '<tr><td colspan="10" class="table-loading">' +
+        '<span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>';
+    }
+
+    try {
+      const params = new URLSearchParams({
+        limit: String(GAMES_PAGE_SIZE),
+        offset: String(games.offset),
+      });
+      if (games.mode) params.set("mode", games.mode);
+      const data = await api(
+        "/admin/statistics/users/" + encodeURIComponent(userId) +
+          "/games?" + params.toString(),
+      );
+      // A different card (or a newer request) has already taken over.
+      if (requestId !== games.requestId || String(state.detail.userId) !== String(userId)) {
+        return;
+      }
+      games.items = data.items || [];
+      games.total = data.total || 0;
+      games.loading = false;
+      renderUserGames();
+    } catch (error) {
+      if (requestId !== games.requestId) return;
+      games.items = [];
+      games.total = 0;
+      games.loading = false;
+      if (body) {
+        body.innerHTML =
+          '<tr><td colspan="10" class="stats-table-empty">' +
+          escapeHtml(errorText(error)) + "</td></tr>";
+      }
+      if (error.status !== 401 && error.status !== 403) showAlert(errorText(error));
+    }
+  }
+
+  function changeUserGamesPage(step) {
+    const games = state.detail.games;
+    if (games.loading || !step) return;
+    const offset = games.offset + step * GAMES_PAGE_SIZE;
+    if (offset < 0 || offset >= games.total) return;
+    games.offset = offset;
+    loadUserGames();
+  }
+
   function renderDetail(data) {
     const body = el("statsUserBody");
     if (!body) return;
@@ -902,7 +1177,8 @@
       detailOnline(data.online) +
       detailBattle(data.battle) +
       "</div>" +
-      detailCharacters(data.characters, basics);
+      detailCharacters(data.characters, basics) +
+      detailGamesShell();
   }
 
   function setDetailBusy(busy) {
@@ -934,6 +1210,8 @@
       state.detail.data = data;
       detailAlert("");
       renderDetail(data);
+      // The history lives in the same card but has its own endpoint and pager.
+      loadUserGames();
     } catch (error) {
       if (requestId !== state.detail.requestId) return;
       state.detail.data = null;
@@ -950,6 +1228,7 @@
   function openUser(userId) {
     const user = state.users.find((item) => String(item.user_id) === String(userId));
     state.detail.data = null;
+    resetUserGames();
     state.detail.userId = String(userId);
     el("statsUserModalTitle").textContent =
       (user && (user.display_name || user.username)) || "Игрок";
@@ -1132,8 +1411,26 @@
         addCharacter();
         return;
       }
+      if (event.target.closest("#statsUserGamesPrev")) {
+        changeUserGamesPage(-1);
+        return;
+      }
+      if (event.target.closest("#statsUserGamesNext")) {
+        changeUserGamesPage(1);
+        return;
+      }
       const remove = event.target.closest("[data-stats-char-remove]");
       if (remove) removeCharacter(remove.getAttribute("data-stats-char-remove"));
+    });
+
+    /* The mode filter of the history is rendered with the card, so it is
+     * handled by delegation like the pager buttons above. */
+    el("statsUserBody")?.addEventListener("change", (event) => {
+      if (event.target && event.target.id === "statsUserGamesMode") {
+        state.detail.games.mode = event.target.value || "";
+        state.detail.games.offset = 0;
+        loadUserGames();
+      }
     });
 
     el("statsPeriod")?.addEventListener("change", (event) => {
