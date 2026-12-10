@@ -336,7 +336,9 @@ juce::Rectangle<float> CampaignPanel::cardBounds (int index) const
                         / static_cast<float> (columns);
     const int totalCards = juce::jmax (1, static_cast<int> (campaigns.size()));
     const int rows = juce::jmax (1, (totalCards + columns - 1) / columns);
-    const float top = 72.0f;
+    // The English section header is gone (the page header names the section),
+    // so the first row of towers starts at the top of the content block.
+    const float top = 0.0f;
     const float available = juce::jmax (160.0f,
                                         static_cast<float> (getHeight()) - top - 8.0f);
     const float maxH = (available - gap * static_cast<float> (rows - 1))
@@ -369,7 +371,7 @@ void CampaignPanel::layoutGrid()
     resetButton.setVisible (false);
     backButton.setVisible (false);
 
-    headerArea = { 0.0f, 0.0f, static_cast<float> (getWidth()), 46.0f };
+    headerArea = {};
 }
 
 void CampaignPanel::layoutDetail()
@@ -449,11 +451,8 @@ void CampaignPanel::rebuildStageList()
 
 void CampaignPanel::paint (juce::Graphics& g)
 {
-    // The panel manages its own card layout and text, so it must clear stale
-    // pixels after a resize; otherwise the previous card positions ghost
-    // through the transparent sections between cards.
-    g.fillAll (UiColors::background);
-
+    // The section page paints the shared background. The tower grid therefore
+    // sits straight on it: no extra dark plate behind and below the cards.
     if (showingDetail)
         paintDetail (g);
     else
@@ -464,31 +463,25 @@ void CampaignPanel::paintGrid (juce::Graphics& g)
 {
     const float width = static_cast<float> (getWidth());
 
-    g.setColour (UiColors::accent);
-    g.setFont (GameUi::eyebrow (9.5f));
-    g.drawText ("BATTLES", juce::Rectangle<float> (0.0f, 0.0f, width, 13.0f),
-                juce::Justification::centredLeft, false);
-
-    g.setColour (UiColors::text);
-    g.setFont (GameUi::heading (24.0f));
-    g.drawText ("TOWER OF RIFFS",
-                juce::Rectangle<float> (0.0f, 14.0f, width, 30.0f),
-                juce::Justification::centredLeft, false);
-
-    g.setColour (UiColors::muted);
-    g.setFont (GameUi::font (11.5f));
-    g.drawText (campaigns.empty() && statusText.isNotEmpty()
-                    ? statusText
-                    : juce::String ("Pick a tower: every fight inside is a song."),
-                juce::Rectangle<float> (0.0f, 46.0f, width, 15.0f),
-                juce::Justification::centredLeft, true);
-
+    // The page header already names the section ("Сражение — проходите башни
+    // и побеждайте соперников"), so the panel has no title of its own: the
+    // towers start at the top of the content block. Only a real state message
+    // (loading, an error) keeps a line above the grid.
     if (campaigns.empty())
     {
+        if (statusText.isNotEmpty())
+        {
+            g.setColour (UiColors::muted);
+            g.setFont (GameUi::font (11.5f));
+            g.drawText (statusText,
+                        juce::Rectangle<float> (0.0f, 0.0f, width, 18.0f),
+                        juce::Justification::centredLeft, true);
+        }
+
         g.setColour (UiColors::muted);
         g.setFont (GameUi::font (13.0f));
         g.drawText (loading ? "Loading towers..." : "No towers yet.",
-                    getLocalBounds().withTrimmedTop (120),
+                    getLocalBounds().withTrimmedTop (40),
                     juce::Justification::centredTop, false);
         return;
     }
