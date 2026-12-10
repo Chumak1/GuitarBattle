@@ -1,6 +1,8 @@
 #include "../MainComponent.h"
 #include "../UI/OnlineDuelRoom.h"
 
+#include <cmath>
+
 namespace
 {
     // Temporary diagnostics for the duel flow: notes whether the match was
@@ -995,17 +997,82 @@ void MainComponent::paintDuelOverlay (juce::Graphics& g)
 
     auto drawBar = [&g, &healthColour] (juce::Rectangle<float> bar, float hp)
     {
-        g.setColour (juce::Colours::black.withAlpha (0.62f));
-        g.fillRoundedRectangle (bar.expanded (2.0f, 1.0f), bar.getHeight() * 0.5f);
+        const float corner = bar.getHeight() * 0.5f;
+
+        // Recessed track with an inner top shadow, so the bar reads as a
+        // channel cut into the HUD instead of a flat rectangle.
+        g.setColour (UiColors::background.withAlpha (0.88f));
+        g.fillRoundedRectangle (bar, corner);
+
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (bar, corner);
+            g.reduceClipRegion (clip);
+
+            juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.55f),
+                                         bar.getX(), bar.getY(),
+                                         juce::Colours::transparentBlack,
+                                         bar.getX(),
+                                         bar.getY() + bar.getHeight() * 0.7f,
+                                         false);
+            g.setGradientFill (shadow);
+            g.fillRect (bar);
+        }
 
         const float ratio = juce::jlimit (0.0f, 1.0f, hp / 100.0f);
 
-        if (ratio > 0.0f)
+        if (ratio <= 0.0f)
+            return;
+
+        const auto colour = healthColour (hp);
+        const auto filled = bar.withWidth (
+            juce::jmax (bar.getHeight(), bar.getWidth() * ratio));
+
+        // A darker lip under the body gives the fill its depth, exactly like
+        // the gold buttons.
+        const float lip = juce::jmax (2.0f, bar.getHeight() * 0.20f);
+        const auto body = filled.withTrimmedBottom (lip);
+
+        g.setColour (colour.darker (0.55f));
+        g.fillRoundedRectangle (filled, corner);
+
+        juce::ColourGradient gradient (colour.brighter (0.35f),
+                                       body.getX(), body.getY(),
+                                       colour.darker (0.10f),
+                                       body.getX(), body.getBottom(), false);
+        g.setGradientFill (gradient);
+        g.fillRoundedRectangle (body, corner);
+
+        // Glossy cap plus a slow highlight sweep, the same language as the
+        // buttons.
         {
-            g.setColour (healthColour (hp).brighter (0.15f));
-            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * ratio),
-                                    bar.getHeight() * 0.5f);
+            juce::Graphics::ScopedSaveState save (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (body, corner);
+            g.reduceClipRegion (clip);
+
+            juce::ColourGradient gloss (juce::Colours::white.withAlpha (0.42f),
+                                        body.getX(), body.getY(),
+                                        juce::Colours::white.withAlpha (0.0f),
+                                        body.getX(), body.getCentreY(), false);
+            g.setGradientFill (gloss);
+            g.fillRect (body.withHeight (body.getHeight() * 0.55f));
+
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const float phase = static_cast<float> (
+                std::fmod (nowMs, 2200.0) / 2200.0);
+            const float bandX = body.getX() - 30.0f
+                                + (body.getWidth() + 60.0f) * phase;
+
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.fillRect (bandX, body.getY(),
+                        juce::jmax (12.0f, body.getWidth() * 0.10f),
+                        body.getHeight());
         }
+
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.drawRoundedRectangle (body, corner, 1.0f);
     };
 
     drawBar (leftBar, playerHp);
@@ -4564,17 +4631,82 @@ void MainComponent::paintOnlineDuelOverlay (juce::Graphics& g)
 
     auto drawBar = [&g, &healthColour] (juce::Rectangle<float> bar, float hp)
     {
-        g.setColour (juce::Colours::black.withAlpha (0.62f));
-        g.fillRoundedRectangle (bar.expanded (2.0f, 1.0f), bar.getHeight() * 0.5f);
+        const float corner = bar.getHeight() * 0.5f;
+
+        // Recessed track with an inner top shadow, so the bar reads as a
+        // channel cut into the HUD instead of a flat rectangle.
+        g.setColour (UiColors::background.withAlpha (0.88f));
+        g.fillRoundedRectangle (bar, corner);
+
+        {
+            juce::Graphics::ScopedSaveState save (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (bar, corner);
+            g.reduceClipRegion (clip);
+
+            juce::ColourGradient shadow (juce::Colours::black.withAlpha (0.55f),
+                                         bar.getX(), bar.getY(),
+                                         juce::Colours::transparentBlack,
+                                         bar.getX(),
+                                         bar.getY() + bar.getHeight() * 0.7f,
+                                         false);
+            g.setGradientFill (shadow);
+            g.fillRect (bar);
+        }
 
         const float ratio = juce::jlimit (0.0f, 1.0f, hp / 100.0f);
 
-        if (ratio > 0.0f)
+        if (ratio <= 0.0f)
+            return;
+
+        const auto colour = healthColour (hp);
+        const auto filled = bar.withWidth (
+            juce::jmax (bar.getHeight(), bar.getWidth() * ratio));
+
+        // A darker lip under the body gives the fill its depth, exactly like
+        // the gold buttons.
+        const float lip = juce::jmax (2.0f, bar.getHeight() * 0.20f);
+        const auto body = filled.withTrimmedBottom (lip);
+
+        g.setColour (colour.darker (0.55f));
+        g.fillRoundedRectangle (filled, corner);
+
+        juce::ColourGradient gradient (colour.brighter (0.35f),
+                                       body.getX(), body.getY(),
+                                       colour.darker (0.10f),
+                                       body.getX(), body.getBottom(), false);
+        g.setGradientFill (gradient);
+        g.fillRoundedRectangle (body, corner);
+
+        // Glossy cap plus a slow highlight sweep, the same language as the
+        // buttons.
         {
-            g.setColour (healthColour (hp).brighter (0.15f));
-            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * ratio),
-                                    bar.getHeight() * 0.5f);
+            juce::Graphics::ScopedSaveState save (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (body, corner);
+            g.reduceClipRegion (clip);
+
+            juce::ColourGradient gloss (juce::Colours::white.withAlpha (0.42f),
+                                        body.getX(), body.getY(),
+                                        juce::Colours::white.withAlpha (0.0f),
+                                        body.getX(), body.getCentreY(), false);
+            g.setGradientFill (gloss);
+            g.fillRect (body.withHeight (body.getHeight() * 0.55f));
+
+            const double nowMs = juce::Time::getMillisecondCounterHiRes();
+            const float phase = static_cast<float> (
+                std::fmod (nowMs, 2200.0) / 2200.0);
+            const float bandX = body.getX() - 30.0f
+                                + (body.getWidth() + 60.0f) * phase;
+
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.fillRect (bandX, body.getY(),
+                        juce::jmax (12.0f, body.getWidth() * 0.10f),
+                        body.getHeight());
         }
+
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.drawRoundedRectangle (body, corner, 1.0f);
     };
 
     drawBar (leftBar, playerHp);

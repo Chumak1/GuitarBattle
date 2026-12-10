@@ -135,7 +135,8 @@ namespace GameUi
 // Dark navy/gold LookAndFeel used by the whole application. It styles buttons,
 // sliders, combo boxes, text editors, scrollbars and alert windows so that
 // screens built from standard JUCE controls stay visually consistent.
-class GameLookAndFeel final : public juce::LookAndFeel_V4
+class GameLookAndFeel final : public juce::LookAndFeel_V4,
+                              private juce::Timer
 {
 public:
     GameLookAndFeel();
@@ -192,5 +193,12 @@ public:
                       juce::TextLayout&) override;
 
 private:
+    // Gold buttons carry a moving shine (Guitar Hero style). The look-and-feel
+    // repaints only the buttons it has actually drawn, at a low rate, so the
+    // animation never costs a full-window repaint.
+    void timerCallback() override;
+    void trackAnimatedButton (juce::Button& button);
+    std::vector<juce::Component::SafePointer<juce::Button>> animatedButtons;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameLookAndFeel)
 };
