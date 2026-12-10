@@ -1497,6 +1497,23 @@
     return Audio.ctx;
   }
 
+  /** Playback paths must not schedule into a suspended context: await the
+      resume and fail loudly if the browser still blocks audio. */
+  async function ensureAudioRunning() {
+    const ctx = audioContext();
+    if (ctx.state !== "running") {
+      try {
+        await ctx.resume();
+      } catch (error) {
+        /* fall through to the state check */
+      }
+    }
+    if (ctx.state !== "running") {
+      throw new Error("браузер заблокировал звук — нажмите Play ещё раз");
+    }
+    return ctx;
+  }
+
   function setMasterVolume(value) {
     Audio.volume = Math.max(0, Math.min(1, Number(value) || 0));
     if (Audio.master) Audio.master.gain.value = Audio.volume;
@@ -2625,17 +2642,29 @@
     stopAllAudio();
     try {
       setTimelineStatus("готовим аудио…");
-      const ctx = audioContext();
       await ensureTimelineAudio();
       // The waveform appears as soon as the first decode finished, and the
       // grid grows if the decoded audio is longer than the metadata.
       render();
       drawTimeline();
-      const withGuitar = Boolean(el.tlGuitar && el.tlGuitar.checked);
+
+      // A playable lane is a decoded buffer with a non-zero chart volume. If
+      // there is none, the sampler must cover Play instead of silence.
+      const anyLaneAudible = state.timeline.lanes.some(
+        (lane) => lane.buffer && chartVolume(lane.role) > 0.001
+      );
+      let withGuitar = Boolean(el.tlGuitar && el.tlGuitar.checked);
+      if (!anyLaneAudible && !withGuitar) {
+        withGuitar = true;
+        if (el.tlGuitar) el.tlGuitar.checked = true;
+      }
       if (withGuitar) {
         await GuitarSampler.ensure();
         await GuitarSampler.preload(state.chart);
       }
+
+      // Sources must be scheduled into a running context, not a suspended one.
+      const ctx = await ensureAudioRunning();
 
       const secondsForBeat = makeBeatToSeconds(state.chart);
       const secondsToBeat = makeSecondsToBeat(state.chart);
@@ -2684,7 +2713,7 @@
 
       // Never play two guitar layers at full volume: when the recorded audio
       // is present, the sampler is an optional overlay at a lower gain.
-      const hasAudio = sources.length > 0;
+      const hasAudio = anyLaneAudible;
       if (withGuitar) {
         GuitarSampler.playChart(state.chart, startAt, from, hasAudio ? 0.35 : 1.0);
       }
@@ -2702,9 +2731,15 @@
       state.pausedKind = null;
       el.tlStop.disabled = false;
       el.tlPlay.classList.add("active");
-      setTimelineStatus(withGuitar && hasAudio
-        ? "семплер гитары поверх стемов; выключи «гитара», чтобы слышать оригинальный микс"
-        : (withGuitar ? "играет: гитара (без аудиодорожек)" : "играет: аудио"));
+      const diagnostics = `ctx=${ctx.state} master=${Audio.master.gain.value.toFixed(2)}`
+        + ` lanes=${sources.length} sampler=${Audio.samplerGain.gain.value.toFixed(2)}`
+        + ` regions=${GuitarSampler.regions.length}`;
+      const baseStatus = !hasAudio
+        ? "аудиодорожек нет — играет семплер гитары"
+        : (withGuitar
+          ? "семплер гитары поверх стемов; выключи «гитара», чтобы слышать оригинальный микс"
+          : "играет: аудио");
+      setTimelineStatus(`${baseStatus} · ${diagnostics}`);
       startPlayhead(secondsToBeat, from);
       startMetronome(state.timeline.transport);
     } catch (error) {
@@ -2863,7 +2898,8 @@
     try {
       await GuitarSampler.ensure();
       await GuitarSampler.preload(state.chart);
-      const ctx = audioContext();
+      // Await the resume: scheduling into a suspended context is silent.
+      const ctx = await ensureAudioRunning();
       const startAt = ctx.currentTime + 0.1;
       const from = Math.max(0, Number(fromBeat) || 0);
       GuitarSampler.playChart(state.chart, startAt, from, 1.0);
@@ -2895,7 +2931,9 @@
       state.pausedKind = null;
       el.tlStop.disabled = false;
       el.play.classList.add("active");
-      setTimelineStatus("гитара играет");
+      const diagnostics = `ctx=${ctx.state} sampler=${Audio.samplerGain.gain.value.toFixed(2)}`
+        + ` regions=${GuitarSampler.regions.length}`;
+      setTimelineStatus(`гитара: играет · ${diagnostics}`);
       startPlayhead(secondsToBeat, from);
       startMetronome(state.timeline.transport);
     } catch (error) {

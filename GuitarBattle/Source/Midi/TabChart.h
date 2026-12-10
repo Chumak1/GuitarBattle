@@ -163,16 +163,11 @@ namespace TabChart
         note.technique = techniqueFromName (object.getProperty ("technique", juce::var()).toString());
         note.effects = effectsFromArray (object.getProperty ("effects", juce::var()));
 
-        // Finger colour. A chart may store the Guitar Pro left-hand finger; if
-        // it does not (older charts or a MIDI seed), use a stable fret-based
-        // fallback so the fingering colours never collapse to a single hue.
+        // Finger colour. A chart may store the Guitar Pro left-hand finger;
+        // otherwise -1 marks "assign by hand position after the notes are
+        // fitted to the player's instrument" (a fixed fret band was wrong).
         const int chartFinger = static_cast<int> (object.getProperty ("finger", -1));
-        note.finger = (chartFinger >= 0 && chartFinger <= 4)
-            ? chartFinger
-            : (fret == 0 ? 0
-                         : (fret <= 3 ? 1
-                                      : (fret <= 6 ? 2
-                                                   : (fret <= 9 ? 3 : 4))));
+        note.finger = (chartFinger >= 0 && chartFinger <= 4) ? chartFinger : -1;
 
         const bool dead = static_cast<bool> (object.getProperty ("dead", false))
             || note.technique == TabTechnique::dead;
@@ -376,5 +371,33 @@ namespace TabChart
                           });
 
         return result;
+    }
+
+    /** Assigns a sensible fretting finger to every note that did not carry an
+        explicit Guitar Pro finger (-1). The hand sits in a four-fret window;
+        the finger is the fret's offset inside it. Open strings stay open. This
+        runs after the chart is fitted to the player's instrument, so colours
+        follow the positions the player actually sees.
+    */
+    inline void assignFingers (std::vector<TabNote>& notes)
+    {
+        int handPosition = 1;
+
+        for (auto& note : notes)
+        {
+            if (note.finger >= 0 && note.finger <= 4)
+                continue;
+
+            if (note.fret <= 0)
+            {
+                note.finger = 0;
+                continue;
+            }
+
+            if (note.fret < handPosition || note.fret > handPosition + 3)
+                handPosition = juce::jmax (1, note.fret - 1);
+
+            note.finger = juce::jlimit (1, 4, note.fret - handPosition + 1);
+        }
     }
 }
