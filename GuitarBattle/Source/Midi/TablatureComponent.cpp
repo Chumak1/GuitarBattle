@@ -397,11 +397,14 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && distance > -juce::jmax(0.20, note.durationBeats);
     const bool isPast = distance <= -juce::jmax(0.20, note.durationBeats);
 
-    // Duration capsule: the note head spans its written length, so the player
-    // sees how long the note must be held. Short notes stay a circle.
-    const float capsuleLength = juce::jmax(
+    // Duration capsule: the head spans its written length, so the player sees
+    // how long the note must be held. Long values are capped so a held note
+    // cannot cover the following attacks; the remaining length is drawn as a
+    // thin tail. Short notes stay a circle.
+    const float fullLength = juce::jmax(
         noteRadius * 2.0f,
         static_cast<float>(juce::jmax(0.0, note.durationBeats) * pixelsPerBeat));
+    const float capsuleLength = juce::jmin(fullLength, noteRadius * 4.0f);
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
                                       capsuleLength, noteRadius * 2.0f);
 
@@ -416,7 +419,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     if (isCurrent && flash <= 0.001f)
     {
-        g.setColour(colour.withAlpha(0.22f));
+        // Gold halo on the note under the playhead: the fill keeps the finger
+        // colour below, the highlight is always the brand accent.
+        g.setColour(UiColors::accent.withAlpha(0.20f));
         g.fillRoundedRectangle(body.expanded(5.0f), noteRadius + 5.0f);
     }
 
@@ -426,6 +431,15 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     g.setColour(fill);
     g.fillRoundedRectangle(body, noteRadius);
+
+    // The rest of a long duration is a thin tail: it keeps the length readable
+    // without a full-height capsule swallowing the following notes.
+    if (fullLength > capsuleLength + 1.0f)
+    {
+        g.setColour(fill.withAlpha(isPast ? 0.18f : 0.45f));
+        g.fillRect(body.getRight(), y + 1.0f,
+                   fullLength - capsuleLength, 2.0f);
+    }
 
     // A dead note gets a dark neutral disc instead of the finger-coloured one:
     // the gray X on top stays readable at every radius.
@@ -442,12 +456,17 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         g.drawRoundedRectangle(body, noteRadius, 1.6f);
     }
 
-    // The gold ring marks the note currently approaching or sitting under the
-    // playhead, independently of the finger-colour fill.
-    if (distance <= 0.10 && distance >= -0.35)
+    // The gold ring marks the note to play next, even before it reaches the
+    // playhead, while the fill keeps the finger colour. A narrow +/- 0.10 beat
+    // window made the highlight invisible on dense charts.
+    const bool isTarget = ! note.isMuted
+        && distance <= 0.75
+        && distance >= -juce::jmax(0.35, note.durationBeats * 0.5);
+
+    if (isTarget)
     {
         g.setColour(UiColors::accent);
-        g.drawRoundedRectangle(body.expanded(3.0f), noteRadius + 3.0f, 2.0f);
+        g.drawRoundedRectangle(body.expanded(3.0f), noteRadius + 3.0f, 2.5f);
     }
 
     // Bend/slide reach: a tick where the ramp arrives, so a long bend reads as
@@ -493,7 +512,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         // colour contrast they always had.
         glyphGraphics.setColour(note.isMuted ? UiColors::muted
                                              : UiColors::background);
-        glyphGraphics.setFont(GameUi::heading(juce::jmax(10.0f, noteRadius * 1.05f)));
+        glyphGraphics.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
         glyphGraphics.drawText(note.isMuted ? juce::String("X")
                                             : juce::String(note.fret),
                                glyph.getBounds().toFloat(),
@@ -796,10 +815,13 @@ void TablatureComponent::paint(juce::Graphics& g)
     // sorted by start beat, so the scan starts at the first visible note and
     // stops as soon as notes leave the right edge. The fret font is created
     // once per paint instead of once per note.
+    // A dense tab must stay readable: the old 22 px cap turned every note into
+    // a large disc that covered the next one on fast runs. The head now stays
+    // compact; duration is shown by a capped capsule plus a thin tail.
     const float noteRadius =
-        juce::jlimit(9.0f, 22.0f, layoutStringSpacing * 0.40f);
+        juce::jlimit(6.5f, 12.5f, layoutStringSpacing * 0.24f);
 
-    g.setFont(GameUi::heading(juce::jmax(10.0f, noteRadius * 1.05f)));
+    g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
 
     if (pixelsPerBeat > 0.0 && ! notes.empty())
     {

@@ -163,6 +163,17 @@ namespace TabChart
         note.technique = techniqueFromName (object.getProperty ("technique", juce::var()).toString());
         note.effects = effectsFromArray (object.getProperty ("effects", juce::var()));
 
+        // Finger colour. A chart may store the Guitar Pro left-hand finger; if
+        // it does not (older charts or a MIDI seed), use a stable fret-based
+        // fallback so the fingering colours never collapse to a single hue.
+        const int chartFinger = static_cast<int> (object.getProperty ("finger", -1));
+        note.finger = (chartFinger >= 0 && chartFinger <= 4)
+            ? chartFinger
+            : (fret == 0 ? 0
+                         : (fret <= 3 ? 1
+                                      : (fret <= 6 ? 2
+                                                   : (fret <= 9 ? 3 : 4))));
+
         const bool dead = static_cast<bool> (object.getProperty ("dead", false))
             || note.technique == TabTechnique::dead;
         if (dead)
@@ -202,15 +213,9 @@ namespace TabChart
 
             note.slideUp = ! (object.getProperty ("slide_direction", juce::var())
                                   .toString().equalsIgnoreCase ("down"));
-            note.finger = 1;
             return true;
         }
 
-        // A legato target is usually played by the finger that already holds
-        // the string, so the tablature colours it like a fretted note.
-        note.finger = note.technique == TabTechnique::none
-            ? (fret > 0 ? 1 : 0)
-            : 1;
         return true;
     }
 
