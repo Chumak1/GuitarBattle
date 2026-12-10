@@ -41,19 +41,24 @@ def _chart_url(song_id: str) -> str:
 
 
 def _technique_gp5() -> bytes:
-    """One plain note, one hammer target, one slide, one dead note."""
+    """One plain note, one hammer target, one slide, one dead note.
+
+    The slide marker sits on the note the slide leaves (GP5 stores
+    ``shiftSlideTo`` on the departure note); the next note of the same string
+    is its destination.
+    """
     return _build_gp5(
         notes=[
             (3, 1, guitarpro.NoteType.normal, None),
             (5, 1, guitarpro.NoteType.normal, None, {"hammer": True}),
-            (5, 1, guitarpro.NoteType.normal, None),
             (
-                7,
+                5,
                 1,
                 guitarpro.NoteType.normal,
                 None,
                 {"slides": [guitarpro.SlideType.shiftSlideTo]},
             ),
+            (7, 1, guitarpro.NoteType.normal, None),
             (3, 2, guitarpro.NoteType.dead, None),
         ]
     )
@@ -83,21 +88,12 @@ def _technique_gpif() -> bytes:
   </Tracks>
   <MasterBars>
     <MasterBar><Time>4/4</Time><Bars>0</Bars></MasterBar>
-    <MasterBar><Time>4/4</Time><Bars>1</Bars></MasterBar>
-    <MasterBar><Time>4/4</Time><Bars>2</Bars></MasterBar>
-    <MasterBar><Time>4/4</Time><Bars>3</Bars></MasterBar>
   </MasterBars>
   <Bars>
     <Bar id="0"><Voices>0 -1 -1 -1</Voices></Bar>
-    <Bar id="1"><Voices>1 -1 -1 -1</Voices></Bar>
-    <Bar id="2"><Voices>2 -1 -1 -1</Voices></Bar>
-    <Bar id="3"><Voices>3 -1 -1 -1</Voices></Bar>
   </Bars>
   <Voices>
-    <Voice id="0"><Beats>0</Beats></Voice>
-    <Voice id="1"><Beats>1</Beats></Voice>
-    <Voice id="2"><Beats>2</Beats></Voice>
-    <Voice id="3"><Beats>3</Beats></Voice>
+    <Voice id="0"><Beats>0 1 2 3</Beats></Voice>
   </Voices>
   <Beats>
     <Beat id="0"><Rhythm ref="0" /><Notes>0</Notes></Beat>
@@ -109,14 +105,14 @@ def _technique_gpif() -> bytes:
     <Note id="0">
       <Properties>
         <Property name="Midi"><Number>64</Number></Property>
-        <Property name="String"><String>0</String></Property>
+        <Property name="String"><String>5</String></Property>
         <Property name="Fret"><Fret>0</Fret></Property>
       </Properties>
     </Note>
     <Note id="1">
       <Properties>
         <Property name="Midi"><Number>67</Number></Property>
-        <Property name="String"><String>0</String></Property>
+        <Property name="String"><String>5</String></Property>
         <Property name="Fret"><Fret>3</Fret></Property>
         <Property name="HopoDestination"><Enable /></Property>
       </Properties>
@@ -124,16 +120,16 @@ def _technique_gpif() -> bytes:
     <Note id="2">
       <Properties>
         <Property name="Midi"><Number>69</Number></Property>
-        <Property name="String"><String>0</String></Property>
+        <Property name="String"><String>5</String></Property>
         <Property name="Fret"><Fret>5</Fret></Property>
+        <Property name="Slide"><Flags>1</Flags></Property>
       </Properties>
     </Note>
     <Note id="3">
       <Properties>
         <Property name="Midi"><Number>71</Number></Property>
-        <Property name="String"><String>0</String></Property>
+        <Property name="String"><String>5</String></Property>
         <Property name="Fret"><Fret>7</Fret></Property>
-        <Property name="Slide"><Number>1</Number></Property>
       </Properties>
     </Note>
   </Notes>
@@ -1077,7 +1073,7 @@ def test_gpif_combined_effects_and_tapping():
   <Beats><Beat id="0"><Rhythm ref="0"/><Notes>0</Notes></Beat></Beats>
   <Notes><Note id="0"><Properties>
     <Property name="Midi"><Number>64</Number></Property>
-    <Property name="String"><String>0</String></Property>
+    <Property name="String"><String>5</String></Property>
     <Property name="Fret"><Fret>0</Fret></Property>
     <Property name="Vibrato"><Enable /></Property>
     <Property name="PalmMute"><Enable /></Property>

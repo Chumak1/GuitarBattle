@@ -142,14 +142,14 @@ def _build_gpif_zip(*, tempo: int = 100, muted_second: bool = True) -> bytes:
     <Note id="0">
       <Properties>
         <Property name="Midi"><Number>67</Number></Property>
-        <Property name="String"><String>0</String></Property>
+        <Property name="String"><String>5</String></Property>
         <Property name="Fret"><Fret>3</Fret></Property>
       </Properties>
     </Note>
     <Note id="1">
       <Properties>
         <Property name="Midi"><Number>64</Number></Property>
-        <Property name="String"><String>1</String></Property>
+        <Property name="String"><String>4</String></Property>
         <Property name="Fret"><Fret>5</Fret></Property>
         {muted_property}
       </Properties>
