@@ -70,7 +70,9 @@ DEFAULT_AUDIO_VOLUMES = {
     "others": 0.45,
     "instrumental": 1.0,
 }
-#: Maximum delay of a recorded track relative to the chart start, in beats.
+#: Maximum (absolute) delay/lead of a recorded track relative to the chart
+#: start, in beats. Negative = the audio starts before beat 0 (its lead-in is
+#: trimmed; beat 0 enters the buffer at |offset|).
 MAX_AUDIO_OFFSET_BEATS = 64.0
 
 
@@ -275,7 +277,9 @@ class ChartDocument(BaseModel):
                 number = float(offset)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Offset for {name!r} must be a number") from exc
-            cleaned[name] = max(0.0, min(MAX_AUDIO_OFFSET_BEATS, number))
+            cleaned[name] = max(
+                -MAX_AUDIO_OFFSET_BEATS, min(MAX_AUDIO_OFFSET_BEATS, number)
+            )
         return cleaned
 
     @model_validator(mode="after")

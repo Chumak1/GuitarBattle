@@ -303,7 +303,9 @@ namespace TabChart
                                     read ("instrumental") };
         }
 
-        // Per-role start offsets in beats (0..64). Missing = 0.
+        // Per-role start offsets in beats (-64..64). Missing = 0. A negative
+        // value means the audio starts before chart beat 0: beat 0 enters the
+        // buffer at |offset| beats.
         if (const auto offsets = document.getProperty ("audio_offsets", juce::var());
             offsets.isObject())
         {
@@ -312,7 +314,7 @@ namespace TabChart
                 const auto value = offsets.getProperty (role, juce::var());
                 if (value.isVoid() || value.isUndefined())
                     return 0.0;
-                return juce::jlimit (0.0, 64.0, static_cast<double> (value));
+                return juce::jlimit (-64.0, 64.0, static_cast<double> (value));
             };
 
             result.audioOffsets = { readOffset ("drums"), readOffset ("bass"),

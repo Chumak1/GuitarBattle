@@ -116,16 +116,23 @@
     state.chart.audio_volumes[role] = Math.max(0, Math.min(1, Number(value) || 0));
   }
 
-  //: Per-role start offset in beats (0..64). Positive = the audio starts later
-  //: than the chart; the chart/tabs/scoring never move with it.
+  //: Per-role start offset in beats (-64..64). Positive = the audio starts
+  //: later than the chart; negative = the audio starts before beat 0, so beat 0
+  //: enters the buffer at |offset| beats and the lead-in is trimmed. The
+  //: chart/tabs/scoring never move with it.
   const MAX_AUDIO_OFFSET_BEATS = 64;
+
+  function clampOffset(value) {
+    return Math.max(
+      -MAX_AUDIO_OFFSET_BEATS,
+      Math.min(MAX_AUDIO_OFFSET_BEATS, Number(value) || 0)
+    );
+  }
 
   function chartOffset(role) {
     const map = (state.chart && state.chart.audio_offsets) || {};
     const value = Number(map[role]);
-    return Number.isFinite(value)
-      ? Math.max(0, Math.min(MAX_AUDIO_OFFSET_BEATS, value))
-      : 0;
+    return Number.isFinite(value) ? clampOffset(value) : 0;
   }
 
   function setChartOffset(role, beats) {
@@ -133,20 +140,20 @@
     if (!state.chart.audio_offsets || typeof state.chart.audio_offsets !== "object") {
       state.chart.audio_offsets = {};
     }
-    state.chart.audio_offsets[role] = Math.max(
-      0,
-      Math.min(MAX_AUDIO_OFFSET_BEATS, Math.round((Number(beats) || 0) * 1000) / 1000)
-    );
+    state.chart.audio_offsets[role] =
+      Math.round(clampOffset(beats) * 1000) / 1000;
   }
 
   function formatOffset(offset) {
-    if (!(offset > 0)) return "0";
+    if (!Number.isFinite(offset) || Math.abs(offset) < 1e-6) return "0";
+    const sign = offset > 0 ? "+" : "−";
+    const abs = Math.abs(offset);
     const bar = beatsPerMeasure();
-    const bars = offset / bar;
+    const bars = abs / bar;
     if (Math.abs(bars - Math.round(bars)) < 1e-6) {
-      return `+${Math.round(bars)} такт.`;
+      return `${sign}${Math.round(bars)} такт.`;
     }
-    return `+${Math.round(offset * 100) / 100} бит`;
+    return `${sign}${Math.round(abs * 100) / 100} бит`;
   }
 
   const state = {
@@ -383,10 +390,12 @@
                 </div>
               </div>
               <div class="tab-editor-hint small text-secondary">
-                Аудио всегда стоит на нулевом такте. Потяните дорожку «ТАБЫ» вправо,
-                чтобы начать песню позже (например, с 4-го такта): все ноты чарта
-                сдвинутся вместе, а интро стемов останется на месте. Shift — шаг
-                целым тактом. Сохранение сдвигает ноты и перегенерирует MIDI.
+                Потяните дорожку «ТАБЫ», чтобы сдвинуть весь чарт (все ноты
+                вместе), Shift — шаг целым тактом; сохранение перегенерирует MIDI.
+                Потяните любую аудиодорожку, включая инструментал, чтобы сдвинуть
+                только её: вправо — позже, влево — раньше начала (до -64 бит,
+                лишнее интро обрезается). Бейдж показывает сдвиг и сбрасывает его
+                в 0 по клику. Аудиосдвиг не трогает табы, скоринг и метроном.
                 Space — пауза/продолжить, R — в начало, B — режим
                 добавления нот, клик по табам — новая точка старта. Клик по линейке
                 тактов или по любой аудиодорожке тоже переносит старт в это место.
@@ -652,6 +661,15 @@
     }
 
     let last = Math.max(MIN_BEATS, (audioSeconds * bpm) / 60);
+    // A lane that starts later than beat 0 pushes the audio end to the right:
+    // the timeline must contain offset + audio length, not just the audio.
+    for (const lane of state.timeline.lanes) {
+      if (!lane.buffer) continue;
+      const offset = chartOffset(lane.role);
+      if (offset > 0) {
+        last = Math.max(last, offset + (lane.buffer.duration * bpm) / 60);
+      }
+    }
     for (const note of state.chart ? state.chart.notes : []) {
       last = Math.max(
         last,
@@ -689,6 +707,160 @@
     if (note.technique === "hammer_on") return "H";
     if (note.technique === "pull_off") return "P";
     return "";
+  }
+
+  // --- Guitar Pro style effect notation (editor) -------------------------
+  // Every effect is drawn at its own Guitar Pro position instead of one
+  // concatenated badge string. Text rows sit above the head (vibrato closest),
+  // staccato is a dot, ghost is parentheses, natural harmonic a diamond, grace
+  // a small note before the head; palm mute and let ring also run spanners
+  // under the staff so they never cover the next note.
+  const EFFECT_TEXT = {
+    accent: ">",
+    heavy_accent: ">>",
+    tapping: "T",
+    vibrato: "~",
+    trill: "tr~~",
+    tremolo: "///",
+    harmonic_artificial: "H<>",
+    harmonic_pinch: "P.H.",
+    palm_mute: "P.M.",
+    let_ring: "let ring",
+    grace: "gr",
+  };
+  const EFFECT_ROWS = [
+    ["vibrato", "accent", "heavy_accent", "tapping"],
+    ["trill", "tremolo", "harmonic_artificial", "harmonic_pinch"],
+    ["palm_mute", "let_ring", "grace"],
+  ];
+
+  function effectTextWidth(label) {
+    return Math.max(9, label.length * 5);
+  }
+
+  function nextNoteAfter(note, notes, predicate) {
+    let best = null;
+    for (const other of notes) {
+      if (other === note) continue;
+      if (Number(other.start_beat) <= Number(note.start_beat) + 1e-6) continue;
+      if (predicate && !predicate(other)) continue;
+      if (!best || Number(other.start_beat) < Number(best.start_beat)) best = other;
+    }
+    return best;
+  }
+
+  function spannerEndX(note, notes, predicate) {
+    const next = nextNoteAfter(note, notes, predicate);
+    if (next) return noteX(next.start_beat);
+    return noteX(Math.max(
+      Number(note.start_beat) + (Number(note.duration_beats) || 0),
+      totalBeats()
+    ));
+  }
+
+  function drawNoteEffects(note, notes, parts) {
+    const effects = Array.isArray(note.effects)
+      ? Array.from(new Set(note.effects))
+      : [];
+    if (!effects.length) return;
+
+    const x = noteX(note.start_beat);
+    const y = stringY(Math.max(0, Math.min(5, note.string)));
+    const isDead = note.dead || note.technique === "dead";
+
+    const pushLabel = (label, cx, cy) => {
+      parts.push(
+        `<text x="${cx}" y="${cy}" text-anchor="middle" fill="#ffc107"
+               font-size="9.5" font-weight="600" font-family="inherit"
+               paint-order="stroke" stroke="rgba(8,12,18,0.92)" stroke-width="3"
+               stroke-linejoin="round">${escapeHtml(label)}</text>`
+      );
+    };
+
+    // Rows above the head; several effects in one row are laid out side by
+    // side and the group is centred on the note, never as one long string.
+    EFFECT_ROWS.forEach((ids, rowIndex) => {
+      const labels = ids
+        .filter((id) => effects.includes(id))
+        .map((id) => EFFECT_TEXT[id])
+        .filter(Boolean);
+      if (!labels.length) return;
+      const gap = 7;
+      const widths = labels.map(effectTextWidth);
+      const total = widths.reduce((sum, width) => sum + width, 0)
+        + gap * (labels.length - 1);
+      let cursor = x - total / 2;
+      const cy = y - NOTE_RADIUS * (2.05 + rowIndex);
+      labels.forEach((label, index) => {
+        pushLabel(label, cursor + widths[index] / 2, cy);
+        cursor += widths[index] + gap;
+      });
+    });
+
+    // Staccato: a dot under the note head (GP allows above or below).
+    if (effects.includes("staccato")) {
+      parts.push(
+        `<circle cx="${x}" cy="${y + NOTE_RADIUS + 6}" r="2.1" fill="#ffc107"
+                 stroke="rgba(8,12,18,0.9)" stroke-width="1"></circle>`
+      );
+    }
+
+    // Ghost: parentheses around the fret digit.
+    if (effects.includes("ghost") && !isDead) {
+      for (const [gx, glyph] of [[x - 8, "("], [x + 8, ")"]]) {
+        parts.push(
+          `<text x="${gx}" y="${y + 4.4}" text-anchor="middle" fill="#ffc107"
+                 font-size="13" font-family="inherit"
+                 paint-order="stroke" stroke="rgba(8,12,18,0.9)" stroke-width="2.5">${glyph}</text>`
+        );
+      }
+    }
+
+    // Natural harmonic: diamond note head around the fret digit.
+    if (effects.includes("harmonic_natural")) {
+      const r = NOTE_RADIUS * 0.95;
+      parts.push(
+        `<polygon points="${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}"
+                  fill="none" stroke="#ffc107" stroke-width="1.3"></polygon>`
+      );
+    }
+
+    // Grace: a small grace note before the main head, plus the `gr` label.
+    if (effects.includes("grace")) {
+      const gx = x - NOTE_RADIUS * 1.9;
+      parts.push(
+        `<circle cx="${gx}" cy="${y - 2}" r="3.2" fill="rgba(12,16,22,0.94)"
+                 stroke="#ffc107" stroke-width="1"></circle>`,
+        `<line x1="${gx + 2.6}" y1="${y - 3}" x2="${gx + 2.6}" y2="${y - 13}"
+               stroke="#ffc107" stroke-width="1"></line>`
+      );
+    }
+
+    // Spanners under the staff: P.M. dashed line and let-ring bracket.
+    const tailY = stringY(5) + 20;
+    if (effects.includes("palm_mute")) {
+      const endX = spannerEndX(note, notes, (other) =>
+        !(Array.isArray(other.effects) && other.effects.includes("palm_mute")));
+      if (endX > x + 2) {
+        parts.push(
+          `<line x1="${x}" y1="${tailY}" x2="${endX}" y2="${tailY}"
+                 stroke="rgba(255,193,7,0.65)" stroke-width="1"
+                 stroke-dasharray="5 4"></line>`
+        );
+      }
+    }
+    if (effects.includes("let_ring")) {
+      const stringIndex = Math.max(0, Math.min(5, note.string));
+      const endX = spannerEndX(note, notes, (other) =>
+        Math.max(0, Math.min(5, other.string)) === stringIndex);
+      if (endX > x + 2) {
+        const by = tailY + 8;
+        parts.push(
+          `<path d="M${x},${by - 4} L${x},${by} L${endX},${by} L${endX},${by - 4}"
+                 fill="none" stroke="rgba(255,193,7,0.55)" stroke-width="1.1"></path>`
+        );
+      }
+    }
   }
 
   function bendLabel(semitones) {
@@ -816,29 +988,9 @@
                font-family="inherit">${escapeHtml(glyph)}</text>`
       );
 
-      // Combined effects as compact Guitar Pro-style badges above the note.
-      const effectBadges = [];
-      const effects = Array.isArray(note.effects) ? note.effects : [];
-      if (effects.includes("vibrato")) effectBadges.push("~");
-      if (effects.includes("palm_mute")) effectBadges.push("P.M.");
-      if (effects.includes("let_ring")) effectBadges.push("let ring");
-      if (effects.includes("staccato")) effectBadges.push(".");
-      if (effects.includes("accent")) effectBadges.push(">");
-      if (effects.includes("heavy_accent")) effectBadges.push(">>");
-      if (effects.includes("ghost")) effectBadges.push("(ghost)");
-      if (effects.includes("harmonic_natural")) effectBadges.push("<>");
-      if (effects.includes("harmonic_artificial")) effectBadges.push("H<>");
-      if (effects.includes("harmonic_pinch")) effectBadges.push("P.H.");
-      if (effects.includes("tapping")) effectBadges.push("T");
-      if (effects.includes("trill")) effectBadges.push("tr~~");
-      if (effects.includes("tremolo")) effectBadges.push("///");
-      if (effects.includes("grace")) effectBadges.push("gr");
-      if (effectBadges.length) {
-        parts.push(
-          `<text x="${bodyX}" y="${y - NOTE_RADIUS * 2.1}" fill="#ffc107"
-                 font-size="${NOTE_RADIUS * 0.62}" font-family="inherit">${escapeHtml(effectBadges.join("  "))}</text>`
-        );
-      }
+      // Effects: each one at its Guitar Pro position, generated from the same
+      // `effects` array the toolbar toggles and the PUT saves.
+      drawNoteEffects(note, notes, parts);
 
       // H / P above the target note (docs/TAB_NOTATION.md).
       const letter = techniqueLetter(note);
@@ -1698,8 +1850,15 @@
 
   function makeBeatToSeconds(chart) {
     const changes = chartTempoMap(chart);
+    const first = changes[0];
     return (beat) => {
       let seconds = 0;
+      // A negative audio offset asks for the seconds before beat 0. The tempo
+      // map starts at beat 0, so extrapolate backwards with the first tempo
+      // instead of returning 0 (which would drop the lead-in trim).
+      if (beat < first.beat) {
+        return ((beat - first.beat) * 60) / first.bpm;
+      }
       for (let i = 0; i < changes.length; i += 1) {
         const start = changes[i].beat;
         const next = i + 1 < changes.length ? changes[i + 1].beat : Infinity;
@@ -2296,10 +2455,12 @@
       // playhead: a 30-second stem is 60 beats at 120 BPM, not the whole chart.
       // Stretching it to the timeline width made it look slower than the tabs.
       const bpm = Number(chart.tempo) > 0 ? Number(chart.tempo) : 120;
-      const audioBeats = Math.min(total, (buffer.duration * bpm) / 60);
+      const audioBeats = (buffer.duration * bpm) / 60;
       const waveWidth = Math.max(2, audioBeats * px);
       // The lane starts where the chart says the recorded audio starts; the
-      // offset never moves the tabs, the ruler or the playhead.
+      // offset never moves the tabs, the ruler or the playhead. A negative
+      // offset starts left of beat 0: that lead-in is clipped by the SVG, and
+      // the visible part from beat 0 is the correct portion of the buffer.
       const offsetBeats = chartOffset(lane.role);
       const startX = offsetBeats * px;
 
@@ -2307,6 +2468,14 @@
       const buckets = Math.min(2000, Math.max(8, Math.floor(waveWidth / 2)));
       const peaks = peaksFor(key, buffer, buckets);
       const bucketWidth = waveWidth / buckets;
+
+      if (startX < -0.5) {
+        // Mark the clipped lead-in at the left edge instead of hiding it.
+        parts.push(
+          `<rect x="0" y="${top}" width="4" height="${TL.laneH}"
+                 fill="rgba(255,193,7,0.35)"></rect>`
+        );
+      }
 
       if (startX > 0.5) {
         parts.push(
@@ -3061,7 +3230,7 @@
     const delta = Math.round(beats / snap) * snap;
 
     if (drag.kind === "lane") {
-      const next = Math.max(0, Math.min(MAX_AUDIO_OFFSET_BEATS, drag.base + delta));
+      const next = clampOffset(drag.base + delta);
       if (Math.abs(next - chartOffset(drag.role)) < 0.001) return;
       setChartOffset(drag.role, next);
       markDirty();

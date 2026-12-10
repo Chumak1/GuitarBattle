@@ -82,26 +82,43 @@ the first editor/rendering pass implements only H/P, slide and dead note.
 
 ## Combined effects (first pass)
 
-A chart note now carries `effects: string[]` in addition to `technique`. All
-renderers draw the same compact badges above the note (the game tablature and
-the admin editor use identical mnemonics):
+A chart note now carries `effects: string[]` in addition to `technique`. The
+glyph set is shared by the game tablature and the admin editor:
 
-| `effects` entry | Badge | Meaning |
+| `effects` entry | Glyph | Meaning |
 |---|---|---|
 | `vibrato` | `~` | vibrato on one note (never several attacks) |
-| `palm_mute` | `P.M.` | palm mute |
-| `let_ring` | `let ring` | let ring |
-| `staccato` | `.` | staccato |
+| `palm_mute` | `P.M.` | palm mute, plus a dashed spanner over the muted passage |
+| `let_ring` | `let ring` | let ring, plus a bracket to the next note on the string |
+| `staccato` | `.` (dot) | staccato |
 | `accent` | `>` | accent |
 | `heavy_accent` | `>>` | heavy accent |
-| `ghost` | `(ghost)` | ghost note |
-| `harmonic_natural` | `<>` | natural harmonic |
+| `ghost` | `(5)` parentheses | ghost note, drawn around the fret digit |
+| `harmonic_natural` | diamond note head | natural harmonic |
 | `harmonic_artificial` | `H<>` | artificial harmonic |
 | `harmonic_pinch` | `P.H.` | pinch harmonic |
 | `tapping` | `T` | tapping |
 | `trill` | `tr~~` | trill |
 | `tremolo` | `///` | tremolo picking |
-| `grace` | `gr` | grace note |
+| `grace` | `gr` + small grace note | grace note |
+
+### Editor placement (Guitar Pro style)
+
+The admin editor draws every effect individually from `note.effects`; it never
+joins them into one badge string:
+
+- three text rows above the head, vibrato closest, then trill/tremolo/
+  artificial/pinch, then `P.M.` / `let ring` / `gr`; several effects in one row
+  are laid out side by side and the group is centred on the note;
+- `staccato` is a dot under the head, `ghost` parentheses around the digit,
+  `harmonic_natural` a diamond around the digit, `grace` a small note before
+  the head;
+- `P.M.` is a dashed line and `let ring` a bracket under the staff, ending at
+  the next note that ends the passage, so spanners never cover the next note;
+- H/P, slide, bend and dead note keep the placement described above.
+
+The in-game tablature still renders the compact badge list; moving it to the
+same per-effect layout is a client-render follow-up.
 
 Ties are merged into the base note's duration (one attack, longer capsule), so
 a tied/vibrato note is never emitted as several notes.

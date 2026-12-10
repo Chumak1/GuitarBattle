@@ -1168,7 +1168,8 @@ def test_audio_offsets_round_trip_and_clamp(db_client, admin_user):
         "audio_offsets": {
             "instrumental": 4.0,
             "drums": 70.0,   # clamped to 64
-            "bass": -2.0,    # clamped to 0
+            "bass": -70.0,   # clamped to -64
+            "guitar": -4.0,  # negative = audio starts before beat 0
         },
     }
     saved = db_client.put(
@@ -1176,7 +1177,7 @@ def test_audio_offsets_round_trip_and_clamp(db_client, admin_user):
     )
     assert saved.status_code == 200, saved.text
     offsets = saved.json()["chart"]["audio_offsets"]
-    assert offsets == {"instrumental": 4.0, "drums": 64.0, "bass": 0.0}
+    assert offsets == {"instrumental": 4.0, "drums": 64.0, "bass": -64.0, "guitar": -4.0}
 
     reloaded = db_client.get(
         _chart_url(song["id"]), headers=_admin_headers(admin_user)
