@@ -93,7 +93,9 @@ private:
     int timeSignatureDenominator = 4;
     double beatsPerMeasure = 4.0;
 
-    double pixelsPerBeat = 160.0;
+    //: Same horizontal scale as the admin editor (BASE_PX_PER_BEAT), so the
+    //: duration capsules look identical there and in play.
+    double pixelsPerBeat = 88.0;
     float layoutStringSpacing = 26.0f;
     float layoutFirstStringY = 60.0f;
 

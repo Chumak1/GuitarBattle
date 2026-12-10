@@ -4,6 +4,20 @@
 
 namespace
 {
+    /** Fret that sounds ``midiNote`` on ``slot``, or -1 when the string cannot
+        play it inside the selected neck. */
+    int fretOnString(int midiNote, int slot, const GuitarTuning::Tuning& tuning)
+    {
+        if (! GuitarTuning::isActive(tuning, slot))
+            return -1;
+
+        const int fret = midiNote
+            - tuning.notes[static_cast<size_t>(slot)];
+
+        return (fret >= 0 && fret <= GuitarTuning::fretLimit(tuning))
+            ? fret : -1;
+    }
+
     /** Moves the whole chart to the selected instrument, keeping the melody.
 
         A melody is a line of intervals: shifting every note by the same number
@@ -12,12 +26,21 @@ namespace
         wins; only the notes that still do not fit are moved individually, and
         a note that has no playable octave at all is dropped.
 
+        ``preservePositions`` is the chart path: a note keeps the string Guitar
+        Pro wrote it on whenever that string can sound the same pitch on the
+        player's instrument, and only the fret is recomputed for the selected
+        tuning. That is what makes the in-game tablature match the Guitar Pro
+        export instead of collapsing every melody note onto the highest string.
+        The MIDI path leaves it off, because MIDI holds no written position and
+        the parser chooses one from the pitch.
+
         Slide destinations are resolved before the pass (by original string and
         sounding pitch) and recomputed on the new string afterwards, so a slide
         that changes string keeps a usable destination fret.
     */
     void fitChartToInstrument(std::vector<TabNote>& notes,
-                              const GuitarTuning::Tuning& tuning)
+                              const GuitarTuning::Tuning& tuning,
+                              bool preservePositions)
     {
         if (notes.empty())
             return;
@@ -44,7 +67,50 @@ namespace
             }
         }
 
-        const int bestOffset = TabMapper::bestChartOctaveOffset(notes, tuning);
+        // The chart is always written for six strings (high E first); a player
+        // with seven or eight strings has the extra low strings in front, so
+        // the chart's low E is slot 1 or 2 on that instrument.
+        const int slotShift = preservePositions
+            ? juce::jmax(0, tuning.count - 6)
+            : 0;
+
+        int bestOffset = 0;
+
+        if (preservePositions)
+        {
+            // Choose the octave that keeps the largest number of *written*
+            // positions playable. For a guitar chart on a guitar this is 0,
+            // so every string/fret from Guitar Pro survives untouched.
+            int bestPlayable = -1;
+
+            for (const int offset : { 0, -12, 12, -24, 24, -36, 36, -48, 48 })
+            {
+                int playable = 0;
+
+                for (const auto& note : notes)
+                {
+                    const int shifted = note.midiNote + offset;
+
+                    if (shifted < 0 || shifted > 127)
+                        continue;
+
+                    if (fretOnString(shifted,
+                                     note.stringIndex + slotShift,
+                                     tuning) >= 0)
+                        ++playable;
+                }
+
+                if (playable > bestPlayable)
+                {
+                    bestPlayable = playable;
+                    bestOffset = offset;
+                }
+            }
+        }
+        else
+        {
+            bestOffset = TabMapper::bestChartOctaveOffset(notes, tuning);
+        }
 
         std::vector<int> newIndex(notes.size(), -1);
         size_t writeIndex = 0;
@@ -52,22 +118,55 @@ namespace
         for (size_t i = 0; i < notes.size(); ++i)
         {
             TabNote note = notes[i];
-            note.midiNote = juce::jlimit(0, 127, notes[i].midiNote + bestOffset);
+            int midiNote = juce::jlimit(0, 127, notes[i].midiNote + bestOffset);
 
-            int fittedNote = note.midiNote;
-            int stringIndex = 0;
-            int fret = 0;
+            int stringIndex = preservePositions ? note.stringIndex + slotShift : -1;
+            int fret = preservePositions ? fretOnString(midiNote, stringIndex, tuning)
+                                         : -1;
 
-            // Last resort: a note that the chosen octave still cannot play is
-            // shifted on its own (down first, then up).
-            if (! TabMapper::fitNoteToPosition(note.midiNote,
-                                               tuning,
-                                               fittedNote,
-                                               stringIndex,
-                                               fret))
-                continue; // no octave of this note exists on the instrument
+            if (fret < 0 && preservePositions)
+            {
+                // The written string cannot sound the pitch on this
+                // instrument (different tuning, shorter neck or an unused
+                // slot): take the closest string that can. The written string
+                // still wins whenever it works, which is the common case.
+                for (int distance = 1; distance < tuning.count && fret < 0; ++distance)
+                {
+                    for (const int candidate : { stringIndex + distance,
+                                                 stringIndex - distance })
+                    {
+                        fret = fretOnString(midiNote, candidate, tuning);
 
-            note.midiNote = fittedNote;
+                        if (fret >= 0)
+                        {
+                            stringIndex = candidate;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (fret < 0)
+            {
+                // Last resort: a note that the chosen octave still cannot play
+                // is shifted on its own (down first, then up).
+                int fittedNote = midiNote;
+                int fittedString = 0;
+                int fittedFret = 0;
+
+                if (! TabMapper::fitNoteToPosition(midiNote,
+                                                   tuning,
+                                                   fittedNote,
+                                                   fittedString,
+                                                   fittedFret))
+                    continue; // no octave of this note exists on the instrument
+
+                midiNote = fittedNote;
+                stringIndex = fittedString;
+                fret = fittedFret;
+            }
+
+            note.midiNote = midiNote;
             note.stringIndex = stringIndex;
             note.fret = fret;
             newIndex[i] = static_cast<int> (writeIndex);
@@ -194,8 +293,9 @@ bool MidiParser::loadMidi(
         });
 
     // Pick the chart-wide octave before any note is placed, so the melody
-    // keeps its contour as long as possible.
-    fitChartToInstrument(outputNotes, tuning);
+    // keeps its contour as long as possible. MIDI has no written string, so
+    // the parser derives the position from the pitch.
+    fitChartToInstrument(outputNotes, tuning, false);
 
     // Optimise complete phrases for a stable left-hand position and practical
     // fingering. Each candidate includes a string, fret, hand position (index
@@ -725,7 +825,9 @@ void MidiParser::processTrack(
 void MidiParser::fitChartToTuning(std::vector<TabNote>& notes,
                                   const GuitarTuning::Tuning& tuning)
 {
-    // The chart path and the MIDI path must place notes identically; both use
-    // the same octave choice, string/fret mapping and slide retargeting.
-    fitChartToInstrument(notes, tuning);
+    // The chart carries Guitar Pro's own strings and frets: keep them whenever
+    // the player's instrument can sound the same pitch there. Only an
+    // unplayable written position is re-fingered, so the tablature matches the
+    // GP export instead of moving every note to the highest string.
+    fitChartToInstrument(notes, tuning, true);
 }

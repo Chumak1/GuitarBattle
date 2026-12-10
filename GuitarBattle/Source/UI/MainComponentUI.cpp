@@ -3284,11 +3284,15 @@ void MainComponent::resized()
             speed120Button.setBounds(groupX + (tempoButtonW + tempoGap) * 3, headerY,
                                      tempoButtonW, tempoButtonH);
 
-            // The mixer card is painted by the modal overlay while paused; the
-            // tempo controls must stay clickable through it.
+            // The mixer card is painted by the modal overlay while paused or
+            // held in practice; the tempo and metronome controls must stay
+            // clickable through it.
             for (auto* button : { &speed50Button, &speed75Button,
                                   &speed100Button, &speed120Button })
                 button->toFront(false);
+
+            metronomeMixerButton.toFront(false);
+            metronomeMixerVolumeSlider.toFront(false);
 
             if (tempoLabel.isVisible())
                 tempoLabel.toFront(false);

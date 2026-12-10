@@ -398,67 +398,62 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && distance > -juce::jmax(0.20, note.durationBeats);
     const bool isPast = distance <= -juce::jmax(0.20, note.durationBeats);
 
-    // Duration capsule: the head spans its written length, so the player sees
-    // how long the note must be held. Long values are capped so a held note
-    // cannot cover the following attacks; the remaining length is drawn as a
-    // thin tail. Short notes stay a circle.
-    const float fullLength = juce::jmax(
+    // Duration capsule exactly like the admin editor: the head spans the
+    // written length, so an eighth, a quarter and a half note are visibly
+    // different instead of three identical circles. The fret digit stays at
+    // the start of the capsule, where the next notes cannot cover it.
+    const float capsuleWidth = juce::jmax(
         noteRadius * 2.0f,
         static_cast<float>(juce::jmax(0.0, note.durationBeats) * pixelsPerBeat));
-    const float capsuleLength = juce::jmin(fullLength, noteRadius * 3.0f);
+
     const juce::Rectangle<float> body(x - noteRadius, y - noteRadius,
-                                      capsuleLength, noteRadius * 2.0f);
+                                      capsuleWidth, noteRadius * 2.0f);
 
-    // Guitar-Hero-style flash for a resolved hit (bright white/gold).
+    // Guitar-Hero-style flash for a resolved hit: the whole head fills with
+    // gold and white, and a blurred gold halo sells the glow. Only the single
+    // current note gets the softer gold halo before it is hit.
     const float flash = flashIntensityFor(noteIndex, nowMs);
-    if (flash > 0.001f)
+
+    juce::Path bodyPath;
+    bodyPath.addRoundedRectangle(body, noteRadius);
+
+    if (isCurrent || flash > 0.001f)
     {
-        const auto glow = body.expanded(noteRadius * (0.25f + 0.45f * flash));
-        g.setColour(UiColors::accent.withAlpha(0.55f * flash));
-        g.fillRoundedRectangle(glow, noteRadius * 1.2f);
+        const float glowAlpha = flash > 0.001f ? 0.95f * flash : 0.55f;
+        const int glowRadius = juce::roundToInt(flash > 0.001f ? 18.0f : 10.0f);
+
+        juce::DropShadow glow(UiColors::accent.withAlpha(glowAlpha),
+                              glowRadius, { 0, 0 });
+        glow.drawForPath(g, bodyPath);
     }
 
-    if (isCurrent && flash <= 0.001f)
-    {
-        // Gold halo on the note under the playhead: the fill keeps the finger
-        // colour below, the highlight is always the brand accent.
-        g.setColour(UiColors::accent.withAlpha(0.20f));
-        g.fillRoundedRectangle(body.expanded(5.0f), noteRadius + 5.0f);
-    }
-
-    // On a hit the whole note background lights up, not just the outline: the
-    // finger colour is washed to near-white and the gold halo above sells the
-    // Guitar Hero-style flash.
+    // Finger colour, kept dark enough for the white fret digit (the editor's
+    // note head is dark with white text; the hue now carries the finger).
+    // Past notes keep the same opaque fill at a lower brightness, so the digit
+    // colour never has to change between current and past notes.
     const auto fill = flash > 0.001f
-        ? colour.interpolatedWith(juce::Colours::white, 0.95f * flash)
-        : (isPast ? colour.withAlpha(0.45f) : colour);
+        ? colour.withMultipliedBrightness(0.72f)
+              .interpolatedWith(UiColors::accent, 0.55f * flash)
+              .interpolatedWith(juce::Colours::white, 0.55f * flash)
+        : (isPast ? colour.withMultipliedBrightness(0.42f)
+                  : colour.withMultipliedBrightness(0.72f));
 
     g.setColour(fill);
     g.fillRoundedRectangle(body, noteRadius);
 
-    // The rest of a long duration is a thin tail: it keeps the length readable
-    // without a full-height capsule swallowing the following notes.
-    if (fullLength > capsuleLength + 1.0f)
-    {
-        g.setColour(fill.withAlpha(isPast ? 0.18f : 0.45f));
-        g.fillRect(body.getRight(), y + 1.0f,
-                   fullLength - capsuleLength, 2.0f);
-    }
-
-    // A dead note gets a dark neutral disc instead of the finger-coloured one:
-    // the gray X on top stays readable at every radius.
+    // A dead note gets the editor's neutral dark disc instead of the
+    // finger-coloured one: the gray X on top stays readable at every radius.
     if (note.isMuted)
     {
         g.setColour(UiColors::surface2);
         g.fillRoundedRectangle(body, noteRadius);
-        g.setColour(UiColors::muted.withAlpha(0.9f));
-        g.drawRoundedRectangle(body, noteRadius, 1.2f);
     }
-    else if (flash > 0.001f)
-    {
-        g.setColour(juce::Colours::white.withAlpha(0.9f * flash));
-        g.drawRoundedRectangle(body, noteRadius, 1.6f);
-    }
+
+    // The editor's 1 px light outline, brightened by a resolved hit.
+    g.setColour(note.isMuted ? UiColors::muted.withAlpha(0.9f)
+                             : juce::Colours::white.withAlpha(
+                                   0.42f + 0.50f * flash));
+    g.drawRoundedRectangle(body, noteRadius, 1.0f);
 
     // The gold ring marks only the single current/next note, at its own time.
     // The previous distance window caught several upcoming notes at once, so
@@ -479,7 +474,9 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && ! note.isMuted)
     {
         const float tickX = x + static_cast<float>(note.bendReachBeats * pixelsPerBeat);
-        if (tickX > body.getX() + 2.0f && tickX < body.getRight() - 1.0f)
+        const float tailEnd = x - noteRadius + capsuleWidth;
+
+        if (tickX > body.getX() + 2.0f && tickX < tailEnd - 1.0f)
         {
             g.setColour(UiColors::accent.withAlpha(isPast ? 0.35f : 0.9f));
             g.fillRect(tickX, y - noteRadius * 0.8f, 1.5f, noteRadius * 1.6f);
@@ -507,16 +504,23 @@ void TablatureComponent::drawNote(juce::Graphics& g,
               static_cast<int>(fretGlyphs.size()) - 1,
               note.fret))];
 
-    if (! isPast && ! glyph.isValid())
+    // As in the editor: a white 13 px digit centred on the note start, so the
+    // number stays at the attack even when the duration capsule is long, and
+    // it reads the same on current and past notes.
+    const juce::Rectangle<float> glyphBox(x - noteRadius, y - noteRadius,
+                                          noteRadius * 2.0f, noteRadius * 2.0f);
+
+    if (! glyph.isValid())
     {
         const int glyphSize = juce::jmax(1, juce::roundToInt(noteRadius * 2.0f));
         glyph = juce::Image(juce::Image::ARGB, glyphSize, glyphSize, true);
         juce::Graphics glyphGraphics(glyph);
-        // Every dead-note X is gray; ordinary fret digits keep the dark-on-
-        // colour contrast they always had.
+        // Every dead-note X is gray; ordinary fret digits are white on the
+        // tinted finger-coloured head.
         glyphGraphics.setColour(note.isMuted ? UiColors::muted
-                                             : UiColors::background);
-        glyphGraphics.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
+                                             : juce::Colours::white);
+        glyphGraphics.setFont(GameUi::heading(
+            juce::jmax(10.0f, noteRadius * 1.18f)));
         glyphGraphics.drawText(note.isMuted ? juce::String("X")
                                             : juce::String(note.fret),
                                glyph.getBounds().toFloat(),
@@ -525,54 +529,153 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     if (isPast)
     {
-        // A past note's fill is translucent, so a dark cached glyph would be
-        // invisible. Draw it directly in the text colour instead.
-        g.setColour(note.isMuted ? UiColors::muted.withAlpha(0.55f)
-                                 : UiColors::text.withAlpha(0.58f));
-        g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
-        g.drawText(note.isMuted ? juce::String("X")
-                                : juce::String(note.fret),
-                   body, juce::Justification::centred, false);
+        // The cached glyph is opaque; draw it at the dimmed alpha instead of
+        // switching to a different text colour (the fill is opaque, so a gray
+        // digit is still readable).
+        g.setOpacity(0.62f);
+        g.drawImageAt(glyph,
+                      juce::roundToInt(glyphBox.getX()),
+                      juce::roundToInt(glyphBox.getY()));
+        g.setOpacity(1.0f);
     }
     else
     {
         g.drawImageAt(glyph,
-                      juce::roundToInt(x - noteRadius),
-                      juce::roundToInt(y - noteRadius));
+                      juce::roundToInt(glyphBox.getX()),
+                      juce::roundToInt(glyphBox.getY()));
     }
 
-    // Combined effects: compact Guitar Pro-style badges above the note. The
-    // primary H/P letter stays closest to the head; effects sit on the line
-    // above so a note can show several at once.
+    // Effects exactly as the admin editor draws them: one row per Guitar Pro
+    // position, several labels in a row side by side and centred on the note,
+    // gold with a dark halo so a label stays readable over the string lines.
     {
-        juce::String badges;
+        juce::StringArray rows[3];
 
-        if (note.hasEffect(effectVibrato))         badges << "~  ";
-        if (note.hasEffect(effectPalmMute))        badges << "P.M.  ";
-        if (note.hasEffect(effectLetRing))         badges << "let ring  ";
-        if (note.hasEffect(effectStaccato))        badges << ".  ";
-        if (note.hasEffect(effectAccent))          badges << ">  ";
-        if (note.hasEffect(effectHeavyAccent))     badges << ">>  ";
-        if (note.hasEffect(effectGhost))           badges << "(ghost)  ";
-        if (note.hasEffect(effectHarmonicNatural)) badges << "<>  ";
-        if (note.hasEffect(effectHarmonicArtificial)) badges << "H<>  ";
-        if (note.hasEffect(effectHarmonicPinch))   badges << "P.H.  ";
-        if (note.hasEffect(effectTapping))         badges << "T  ";
-        if (note.hasEffect(effectTrill))           badges << "tr~~  ";
-        if (note.hasEffect(effectTremolo))         badges << "///  ";
-        if (note.hasEffect(effectGrace))           badges << "gr  ";
-
-        if (badges.isNotEmpty())
+        const auto add = [&rows] (int row, const char* text)
         {
-            g.setColour(isPast ? UiColors::muted.withAlpha(0.45f)
-                               : UiColors::accent.withAlpha(0.95f));
-            g.setFont(GameUi::heading(juce::jmax(7.0f, noteRadius * 0.62f)));
-            g.drawText(badges.trimEnd(),
-                       juce::Rectangle<float>(x - noteRadius * 2.0f,
-                                              y - noteRadius * 2.55f,
-                                              juce::jmax(120.0f, capsuleLength),
-                                              noteRadius),
-                       juce::Justification::centredLeft, false);
+            rows[row].add(text);
+        };
+
+        if (note.hasEffect(effectVibrato))            add(0, "~");
+        if (note.hasEffect(effectAccent))             add(0, ">");
+        if (note.hasEffect(effectHeavyAccent))        add(0, ">>");
+        if (note.hasEffect(effectTapping))            add(0, "T");
+
+        if (note.hasEffect(effectTrill))              add(1, "tr~~");
+        if (note.hasEffect(effectTremolo))            add(1, "///");
+        if (note.hasEffect(effectHarmonicArtificial)) add(1, "H<>");
+        if (note.hasEffect(effectHarmonicPinch))      add(1, "P.H.");
+
+        if (note.hasEffect(effectPalmMute))           add(2, "P.M.");
+        if (note.hasEffect(effectLetRing))            add(2, "let ring");
+        if (note.hasEffect(effectGrace))              add(2, "gr");
+
+        g.setFont(GameUi::heading(9.5f));
+
+        for (int row = 0; row < 3; ++row)
+        {
+            const auto& labels = rows[row];
+
+            if (labels.isEmpty())
+                continue;
+
+            constexpr float gap = 7.0f;
+            juce::Array<float> widths;
+            float total = 0.0f;
+
+            for (const auto& label : labels)
+            {
+                // The editor reserves 5 px per character.
+                const float width = juce::jmax(
+                    9.0f, static_cast<float>(label.length()) * 5.0f);
+                widths.add(width);
+                total += width;
+            }
+
+            total += gap * static_cast<float>(labels.size() - 1);
+
+            const float rowCentreY = y
+                - noteRadius * (2.35f + static_cast<float>(row));
+            float cursor = x - total * 0.5f;
+
+            for (int index = 0; index < labels.size(); ++index)
+            {
+                const float centreX = cursor + widths[index] * 0.5f;
+                const float boxWidth = juce::jmax(60.0f, widths[index] + 14.0f);
+                const juce::Rectangle<float> box(centreX - boxWidth * 0.5f,
+                                                 rowCentreY - 7.0f,
+                                                 boxWidth, 14.0f);
+
+                // Dark halo first (the editor's paint-order: stroke), then the
+                // gold label on top.
+                g.setColour(juce::Colours::black.withAlpha(0.72f));
+
+                for (const auto offset : { juce::Point<float>(-1.0f, 0.0f),
+                                           juce::Point<float>(1.0f, 0.0f),
+                                           juce::Point<float>(0.0f, -1.0f),
+                                           juce::Point<float>(0.0f, 1.0f) })
+                {
+                    g.drawText(labels[index],
+                               box.translated(offset.x, offset.y),
+                               juce::Justification::centred, false);
+                }
+
+                g.setColour(isPast ? UiColors::muted.withAlpha(0.50f)
+                                   : UiColors::accent);
+                g.drawText(labels[index], box,
+                           juce::Justification::centred, false);
+
+                cursor += widths[index] + gap;
+            }
+        }
+
+        // Staccato: a dot under the note head.
+        if (note.hasEffect(effectStaccato))
+        {
+            g.setColour(juce::Colours::black.withAlpha(0.85f));
+            g.fillEllipse(x - 2.9f, y + noteRadius + 3.9f, 5.8f, 5.8f);
+            g.setColour(UiColors::accent);
+            g.fillEllipse(x - 2.1f, y + noteRadius + 4.7f, 4.2f, 4.2f);
+        }
+
+        // Ghost: parentheses around the fret digit.
+        if (note.hasEffect(effectGhost) && ! note.isMuted)
+        {
+            g.setColour(UiColors::accent);
+            g.setFont(GameUi::heading(13.0f));
+            g.drawText("(",
+                       juce::Rectangle<float>(x - 14.0f, y - 7.0f, 8.0f, 14.0f),
+                       juce::Justification::centred, false);
+            g.drawText(")",
+                       juce::Rectangle<float>(x + 6.0f, y - 7.0f, 8.0f, 14.0f),
+                       juce::Justification::centred, false);
+        }
+
+        // Natural harmonic: the diamond head from the editor.
+        if (note.hasEffect(effectHarmonicNatural))
+        {
+            const float r = noteRadius * 0.95f;
+            juce::Path diamond;
+            diamond.startNewSubPath(x, y - r);
+            diamond.lineTo(x + r, y);
+            diamond.lineTo(x, y + r);
+            diamond.lineTo(x - r, y);
+            diamond.closeSubPath();
+
+            g.setColour(UiColors::accent);
+            g.strokePath(diamond, juce::PathStrokeType(1.3f));
+        }
+
+        // Grace: a small grace note before the main head.
+        if (note.hasEffect(effectGrace))
+        {
+            const float gx = x - noteRadius * 1.9f;
+
+            g.setColour(UiColors::surface2);
+            g.fillEllipse(gx - 3.2f, y - 5.2f, 6.4f, 6.4f);
+            g.setColour(UiColors::accent);
+            g.drawEllipse(gx - 3.2f, y - 5.2f, 6.4f, 6.4f, 1.0f);
+            g.drawLine(gx + 2.6f, y - 3.0f, gx + 2.6f, y - 13.0f, 1.0f);
         }
     }
 
@@ -799,17 +902,16 @@ void TablatureComponent::paint(juce::Graphics& g)
     const int gapCount = juce::jmax(1, stringCount - 1);
     const float gapCountF = static_cast<float>(gapCount);
 
-    // Fewer strings need the old, readable sizes: a four-string bass tab was
-    // unreadable at the compact six-string spacing. Six- and seven-string
-    // guitars get a middle ground: clearly larger than the dense eight-string
-    // layout, but still tight enough for fast runs.
-    const bool fourString = stringCount <= 4;
-    const bool sixOrSeven = stringCount == 6 || stringCount == 7;
+    // The admin editor's staff: strings 30 px apart, note radius 11, digit
+    // 13 px. The game tablature uses the same sizes, so a chart looks the same
+    // in the editor and in play; only a very short card compresses the gap.
+    constexpr float editorStringGap = 30.0f;
+    constexpr float editorNoteRadius = 11.0f;
 
     layoutStringSpacing = juce::jlimit(
-        fourString ? 28.0f : (sixOrSeven ? 15.0f : 11.0f),
-        fourString ? 56.0f : (sixOrSeven ? 40.0f : 30.0f),
-        available / gapCountF);
+        16.0f,
+        editorStringGap,
+        juce::jmin(editorStringGap, available / gapCountF));
 
     const float staffHeight = layoutStringSpacing * gapCountF;
     layoutFirstStringY = juce::jmax(58.0f,
@@ -841,16 +943,12 @@ void TablatureComponent::paint(juce::Graphics& g)
     // sorted by start beat, so the scan starts at the first visible note and
     // stops as soon as notes leave the right edge. The fret font is created
     // once per paint instead of once per note.
-    // A dense tab must stay readable: the old 22 px cap turned every note into
-    // a large disc that covered the next one on fast runs. The head now stays
-    // compact; duration is shown by a capped capsule plus a thin tail.
-    const float noteRadius = fourString
-        ? juce::jlimit(12.0f, 22.0f, layoutStringSpacing * 0.40f)
-        : (sixOrSeven
-            ? juce::jlimit(9.0f, 15.0f, layoutStringSpacing * 0.38f)
-            : juce::jlimit(6.0f, 10.0f, layoutStringSpacing * 0.30f));
+    // Same note head as the editor (radius 11, 13 px digit); a compressed
+    // staff scales it a little so the heads never touch.
+    const float noteRadius = juce::jmin(
+        editorNoteRadius, layoutStringSpacing * 0.40f);
 
-    g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 0.95f)));
+    g.setFont(GameUi::heading(juce::jmax(8.0f, noteRadius * 1.18f)));
 
     // Exactly one current target: the note under the playhead, or the one
     // starting within a frame. Notes further ahead must not glow early.
@@ -907,6 +1005,7 @@ void TablatureComponent::paint(juce::Graphics& g)
             const int displayRow = stringCount - 1
                 - juce::jlimit(0, stringCount - 1, it->stringIndex);
             const float y = layoutFirstStringY + displayRow * layoutStringSpacing;
+
             drawNote(g, *it, x, y, noteRadius,
                      static_cast<int>(std::distance(notes.begin(), it)), nowMs,
                      targetStartBeat);
