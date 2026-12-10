@@ -110,9 +110,11 @@ void TablatureComponent::setLivePitch(int midiNote)
     }
 }
 
-float TablatureComponent::flashIntensityFor(int noteIndex, double nowMs) const
+float TablatureComponent::flashIntensityFor(int noteIndex,
+                                            double nowMs,
+                                            double durationMs) const
 {
-    constexpr double flashDurationMs = 320.0;
+    const double flashDurationMs = juce::jlimit(110.0, 320.0, durationMs);
     float intensity = 0.0f;
 
     for (const auto& flash : hitFlashes)
@@ -439,8 +441,12 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     // White burst on the attack, then the written sustain: the record for this
     // note tells whether the player is still holding the pitch, dropped it, or
-    // already finished the note.
-    const float flash = flashIntensityFor(noteIndex, nowMs);
+    // already finished the note. The burst is scaled to the note: a 16th must
+    // not keep burning white long after it has been played.
+    const double noteMs = bpm > 0.0
+        ? note.durationBeats * 60000.0 / bpm
+        : 320.0;
+    const float flash = flashIntensityFor(noteIndex, nowMs, noteMs);
 
     const HitFlash* flashRecord = nullptr;
 
@@ -468,9 +474,10 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         && flashRecord->resolvedMs > 0.0
         && nowMs - flashRecord->resolvedMs < 700.0;
 
+    // Only a failed hold lingers after the note; a successful one ends with the
+    // written duration, so nothing stays white once the note is over.
     const bool resultFailed = resultVisible && flashRecord->broken;
-    const bool whiteBurn = flash > 0.001f || holding
-        || (resultVisible && ! resultFailed);
+    const bool whiteBurn = flash > 0.001f || holding;
 
     // The gold ring marks only the single current/next note, at its own time.
     // The previous distance window caught several upcoming notes at once, so
@@ -505,7 +512,7 @@ void TablatureComponent::drawNote(juce::Graphics& g,
     if (flash > 0.001f)
         fill = fill.interpolatedWith(juce::Colours::white,
                                      0.55f + 0.40f * flash);
-    else if (holding || (resultVisible && ! resultFailed))
+    else if (holding)
         fill = fill.interpolatedWith(juce::Colours::white, 0.85f);
 
     g.setColour(fill);
@@ -575,21 +582,22 @@ void TablatureComponent::drawNote(juce::Graphics& g,
         }
     }
 
-    // The fret digit is pre-rendered once per radius: laying out text for every
-    // visible note on every frame dominated the paint on dense, fast charts.
+    // The fret digit is cached as an outline once per radius: laying out text
+    // for every visible note on every frame dominated the paint on dense, fast
+    // charts, while an image cache made a small black digit look grey.
     if (fretGlyphRadius != noteRadius)
     {
-        for (auto& image : fretGlyphs)
-            image = {};
+        for (auto& path : fretGlyphs)
+            path.clear();
 
-        mutedGlyph = {};
+        mutedGlyph.clear();
         fretGlyphRadius = noteRadius;
     }
 
     // A dead/muted note is drawn as "X" instead of a fret number, exactly like
     // Guitar Pro. It keeps the normal note circle, so the string/fret spacing
     // is unchanged.
-    juce::Image& glyph = note.isMuted
+    juce::Path& glyph = note.isMuted
         ? mutedGlyph
         : fretGlyphs[static_cast<size_t>(juce::jlimit(
               0,
@@ -598,29 +606,24 @@ void TablatureComponent::drawNote(juce::Graphics& g,
 
     // As in the editor: a 13 px digit centred on the note start, so the number
     // stays at the attack even when the duration capsule is long. Every fret
-    // number is black on the light head, whether current, past, burning white
-    // or dropped red; the dead-note X stays gray.
-    const juce::Rectangle<float> glyphBox(x - noteRadius, y - noteRadius,
-                                          noteRadius * 2.0f, noteRadius * 2.0f);
-
-    if (! glyph.isValid())
+    // number is solid black on the light head, whether current, past, burning
+    // white or dropped red; the dead-note X stays gray.
+    if (glyph.isEmpty())
     {
-        const int glyphSize = juce::jmax(1, juce::roundToInt(noteRadius * 2.0f));
-        glyph = juce::Image(juce::Image::ARGB, glyphSize, glyphSize, true);
-        juce::Graphics glyphGraphics(glyph);
-        glyphGraphics.setColour(note.isMuted ? UiColors::muted
-                                             : UiColors::background);
-        glyphGraphics.setFont(GameUi::heading(
-            juce::jmax(10.0f, noteRadius * 1.18f)));
-        glyphGraphics.drawText(note.isMuted ? juce::String("X")
-                                            : juce::String(note.fret),
-                               glyph.getBounds().toFloat(),
-                               juce::Justification::centred, false);
+        juce::GlyphArrangement arrangement;
+        arrangement.addFittedText(
+            GameUi::heading(juce::jmax(10.0f, noteRadius * 1.18f)),
+            note.isMuted ? juce::String("X") : juce::String(note.fret),
+            0.0f, 0.0f,
+            noteRadius * 2.0f, noteRadius * 2.0f,
+            juce::Justification::centred, 1);
+        arrangement.createPath(glyph);
     }
 
-    g.drawImageAt(glyph,
-                  juce::roundToInt(glyphBox.getX()),
-                  juce::roundToInt(glyphBox.getY()));
+    g.setColour(note.isMuted ? UiColors::muted : juce::Colours::black);
+    g.fillPath(glyph,
+               juce::AffineTransform::translation(x - noteRadius,
+                                                  y - noteRadius));
 
     // Effects exactly as the admin editor draws them: one row per Guitar Pro
     // position, several labels in a row side by side and centred on the note,

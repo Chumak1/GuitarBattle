@@ -65,11 +65,13 @@ private:
     juce::Image staticLayer;
     bool staticLayerDirty = true;
 
-    // Pre-rendered fret digits: laying out text for every visible note on every
-    // frame was the dominant cost on dense, fast charts.
-    std::array<juce::Image, 32> fretGlyphs;
+    // Fret digits as cached vector outlines: laying out text for every visible
+    // note on every frame was the dominant cost on dense, fast charts, and an
+    // image cache made a small black digit look grey once scaled. A path is
+    // filled at any size, so the number stays solid black.
+    std::array<juce::Path, 32> fretGlyphs;
     // Dead note glyph ("X", Guitar Pro style), cached for the same radius.
-    juce::Image mutedGlyph;
+    juce::Path mutedGlyph;
     float fretGlyphRadius = 0.0f;
 
     // Adaptive repaint rate: 120 Hz halves the scroll step on fast charts when
@@ -181,7 +183,9 @@ private:
         double resolvedMs = 0.0;
     };
     std::vector<HitFlash> hitFlashes;
-    float flashIntensityFor(int noteIndex, double nowMs) const;
+    float flashIntensityFor(int noteIndex,
+                            double nowMs,
+                            double durationMs = 320.0) const;
 
     //: Live detected pitch (MIDI note) or -1. Written by the MainComponent
     //: timer, read in paint(); both run on the message thread.
