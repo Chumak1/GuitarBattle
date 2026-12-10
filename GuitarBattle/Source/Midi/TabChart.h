@@ -163,6 +163,10 @@ namespace TabChart
         note.technique = techniqueFromName (object.getProperty ("technique", juce::var()).toString());
         note.effects = effectsFromArray (object.getProperty ("effects", juce::var()));
 
+        // Guitar Pro tie head: written in the tab, but not a new attack. It is
+        // never a scoring target and the game does not strike it again.
+        note.isTied = static_cast<bool> (object.getProperty ("tied", false));
+
         // Finger colour. A chart may store the Guitar Pro left-hand finger;
         // otherwise -1 marks "assign by hand position after the notes are
         // fitted to the player's instrument" (a fixed fret band was wrong).

@@ -1101,8 +1101,8 @@ void TablatureComponent::paint(juce::Graphics& g)
 
     for (const auto& note : notes)
     {
-        if (note.isMuted)
-            continue;
+        if (! note.isScoringNote())
+            continue; // dead notes and tie heads are not targets
 
         if (note.startBeat + note.durationBeats <= playheadBeat - 0.02)
             continue;
@@ -1154,6 +1154,55 @@ void TablatureComponent::paint(juce::Graphics& g)
             drawNote(g, *it, x, y, noteRadius,
                      static_cast<int>(std::distance(notes.begin(), it)), nowMs,
                      targetStartBeat);
+
+            // Guitar Pro tie head: a small arc from the previous same-pitch
+            // note of this string to this head. The head itself is a normal
+            // note, so the tablature shows the written rhythm like GP does.
+            if (it->isTied)
+            {
+                for (auto previous = it; previous != notes.begin();)
+                {
+                    --previous;
+
+                    if (previous->startBeat >= it->startBeat)
+                        continue;
+
+                    if (previous->stringIndex != it->stringIndex
+                        || previous->midiNote != it->midiNote)
+                        continue;
+
+                    const float previousX = playheadX
+                        + static_cast<float>((previous->startBeat - playheadBeat)
+                                             * pixelsPerBeat);
+
+                    if (previousX < leftMargin - 40.0f)
+                        break;
+
+                    const float fromX = previousX + noteRadius * 0.7f;
+                    const float toX = x - noteRadius * 0.7f;
+
+                    if (toX > fromX + 2.0f)
+                    {
+                        const float lift = noteRadius * 0.95f;
+                        juce::Path tie;
+                        tie.startNewSubPath(fromX, y - noteRadius * 0.45f);
+                        tie.quadraticTo((fromX + toX) * 0.5f,
+                                        y - noteRadius * 0.45f - lift,
+                                        toX, y - noteRadius * 0.45f);
+
+                        const double tieDistance = it->startBeat - playheadBeat;
+                        const bool tiePast = tieDistance < -0.2;
+
+                        g.setColour(tiePast ? UiColors::muted.withAlpha(0.45f)
+                                            : UiColors::accent.withAlpha(0.85f));
+                        g.strokePath(tie, juce::PathStrokeType(
+                            1.1f, juce::PathStrokeType::curved,
+                            juce::PathStrokeType::rounded));
+                    }
+
+                    break;
+                }
+            }
 
             // Slide: the line connects the two note heads only when the chart
             // stores a destination fret and the next note on the same string is

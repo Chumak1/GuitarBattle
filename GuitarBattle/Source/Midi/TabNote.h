@@ -51,6 +51,12 @@ struct TabNote
     // cannot break a combo and it is not counted in notes_total / accuracy.
     bool isMuted = false;
 
+    //: Guitar Pro tie head: the note is written in the tab (with a tie arc to
+    //: the previous same-pitch note) but it is not a new attack, so it never
+    //: scores and the sampling does not re-strike it. Keeping it as a note is
+    //: what makes the tablature match the GP file instead of one long note.
+    bool isTied = false;
+
     // Chart technique. ``hammerOn`` / ``pullOff`` are written on the target
     // note only, exactly like Guitar Pro; ``slide`` connects this note with
     // the next chart note of the same string (or draws the short variant when
@@ -114,6 +120,6 @@ struct TabNote
     */
     bool isScoringNote() const noexcept
     {
-        return ! isMuted && technique != TabTechnique::dead;
+        return ! isMuted && technique != TabTechnique::dead && ! isTied;
     }
 };

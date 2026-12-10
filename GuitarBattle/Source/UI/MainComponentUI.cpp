@@ -712,8 +712,8 @@ MainComponent::TunerGeometry MainComponent::computeTunerGeometry() const
     // Both edges sit on the same inset as the section header. The sidebar
     // occupies the LEFT side only, so it must not be subtracted from the right
     // edge as well: that used to leave the blocks ~half a sidebar short.
-    const float panelLeft = 42.0f + sideW;
-    const float panelRight = width - 42.0f;
+    const float panelLeft = 48.0f + sideW;
+    const float panelRight = width - 48.0f;
     const float gap = 16.0f;
     const float panelY = 190.0f + topOffset;
     const float panelW = juce::jmax (320.0f, panelRight - panelLeft);
@@ -1157,9 +1157,9 @@ void MainComponent::paintOverlay(juce::Graphics& g)
             }
         }
 
-        // Footer status strip.
-        const juce::Rectangle<float> footer(24.0f + sideW, footerY,
-                                            width - 48.0f - sideW, 44.0f);
+        // Footer status strip: same 48 px inset as the section card above it.
+        const juce::Rectangle<float> footer(48.0f + sideW, footerY,
+                                            width - 96.0f - sideW, 44.0f);
         g.setColour(UiColors::surface.withAlpha(0.62f));
         g.fillRoundedRectangle(footer, 14.0f);
         g.setColour(UiColors::border);
@@ -1183,8 +1183,8 @@ void MainComponent::paintOverlay(juce::Graphics& g)
 
         if (hubTuner)
         {
-            const juce::Rectangle<float> nav(24.0f + sideWf, 20.0f,
-                                             width - 48.0f - sideWf, 78.0f);
+            const juce::Rectangle<float> nav(48.0f + sideWf, 20.0f,
+                                             width - 96.0f - sideWf, 78.0f);
             GameUi::drawCard(g, nav, 18.0f);
 
             g.setColour(UiColors::muted);
@@ -2358,8 +2358,11 @@ void MainComponent::resized()
                                           juce::roundToInt (height * 0.092f));
 
         if (shellVisible)
-            hubHeader->setBounds (24 + shellSideW, 20,
-                                  juce::jmax (320, width - 48 - shellSideW), headerH);
+            // The header sits on the same 48 px inset as every section card
+            // (48 left of the content area, 48 from the window edge on the
+            // right), so its edges never step out past the card below it.
+            hubHeader->setBounds (48 + shellSideW, 20,
+                                  juce::jmax (320, width - 96 - shellSideW), headerH);
     }
 
     if (homeView != nullptr)
@@ -2369,8 +2372,8 @@ void MainComponent::resized()
         const int contentTop = 20 + headerH + 16;
 
         homeView->setVisible (homeSection);
-        homeView->setBounds (24 + shellSideW, contentTop,
-                             juce::jmax (420, width - 48 - shellSideW),
+        homeView->setBounds (48 + shellSideW, contentTop,
+                             juce::jmax (420, width - 96 - shellSideW),
                              juce::jmax (320, height - contentTop - 16));
     }
 
