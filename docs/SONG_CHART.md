@@ -88,6 +88,8 @@ metadata.
       "slide_target_fret": null,
       "bend_semitones": 0.0,
       "bend_reach_beats": 0.0,
+      "bend_release_semitones": 0.0,
+      "bend_release_beats": 0.0,
       "dead": false,
       "tied": false
     }
@@ -102,7 +104,17 @@ Conventions:
 - `technique`: `none`, `hammer_on`, `pull_off`, `slide`, `dead`.
 - `slide_direction`: `up` / `down`; `slide_target_fret` may be null for an
   open-ended slide.
-- Bends reuse the existing `bend_semitones` / `bend_reach_beats` semantics.
+- Bends reuse the existing `bend_semitones` / `bend_reach_beats` semantics:
+  how far the string is bent (semitones) and when the peak is reached (beats
+  from the note start). `bend_release_semitones` / `bend_release_beats` are
+  additive: they describe the **return**, i.e. how many semitones come back down
+  and when the release completes (beats from the note start). `0` means the
+  bend is held to the end, which is what a chart without the fields means.
+  Guitar Pro imports both: a GP3/4/5 bend point list gives the peak and the last
+  point that comes back down; a GPIF bend stored as `origin = peak`,
+  `destination = 0` gives a pre-bend plus its release (best-effort, documented in
+  `guitar_pro.py`). The client draws two curves (up over the reach, back down
+  over the release) labelled in GP quarter-tone notation.
 - `tied = true` marks a **tie continuation** (Guitar Pro `NoteType.tie` /
   `<Tie destination="true">`). Guitar Pro prints a tie as the same fret written
   again joined by a tie arc, so the chart keeps that head with its own

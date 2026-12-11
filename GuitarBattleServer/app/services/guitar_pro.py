@@ -76,6 +76,10 @@ class GuitarProNote:
     muted: bool = False
     bend_semitones: float = 0.0
     bend_reach_beats: float = 0.0
+    #: Release of the bend back towards the written pitch, in semitones (0 =
+    #: the bend is held) and when it completes, in beats from the note start.
+    bend_release_semitones: float = 0.0
+    bend_release_beats: float = 0.0
     velocity: int = 90
     #: Chart string, 0 = high E .. 5 = low E (Guitar Pro string 1 is high E).
     string: int | None = None
@@ -320,6 +324,57 @@ def _legacy_note_type_name(note) -> str:
     return str(getattr(note_type, "name", note_type or "")).lower()
 
 
+def _legacy_bend_curve(
+    points: list, duration_beats: float
+) -> tuple[float, float, float, float]:
+    """Bend (peak, reach, release amount, release position) from GP3/4/5 points.
+
+    Guitar Pro stores a bend as up to five ``(position, value)`` points: the
+    position is 0..12 across the note, the value is in quarter tones (4 = two
+    semitones). The peak is the highest value; the release is the *last* point
+    after the peak that comes back down, so a bend that is played up and
+    released back to the written pitch shows both curves. A bend that stays at
+    the peak to the end has no release.
+    """
+    values = [float(getattr(point, "value", 0) or 0) for point in points]
+    positions = [
+        max(0.0, min(1.0, float(getattr(point, "position", 0) or 0) / 12.0))
+        for point in points
+    ]
+    peak = max(values)
+    if peak < 1.0:
+        return 0.0, 0.0, 0.0, 0.0
+    # Quarter tones -> semitones.
+    semitones = peak / 2.0
+    if values[0] >= 1.0:
+        # Pre-bend: the string is already pulled at the attack.
+        semitones = values[0] / 2.0
+        reach = 0.0
+        peak_index = 0
+    else:
+        reach = 0.0
+        peak_index = 0
+        for index, value in enumerate(values):
+            if value >= peak:
+                reach = duration_beats * positions[index]
+                peak_index = index
+                break
+    release_semitones = 0.0
+    release_beats = 0.0
+    for index in range(peak_index + 1, len(values)):
+        if values[index] < peak:
+            release_semitones = (peak - values[index]) / 2.0
+            release_beats = duration_beats * positions[index]
+    if release_semitones <= 0.0 or release_beats <= reach:
+        return semitones, max(0.0, reach), 0.0, 0.0
+    return (
+        semitones,
+        max(0.0, reach),
+        release_semitones,
+        min(release_beats, duration_beats),
+    )
+
+
 def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | None:
     note_type = _legacy_note_type_name(note)
     if note_type not in {"normal", "dead", "tie"}:
@@ -391,23 +446,12 @@ def _legacy_note_to_model(note, start_beat, duration_beats) -> GuitarProNote | N
         if bend is not None:
             points = list(getattr(bend, "points", []) or [])
             if points:
-                values = [float(getattr(point, "value", 0) or 0) for point in points]
-                peak = max(values)
-                if peak >= 1.0:
-                    # GP bend points are stored in quarter tones: 4 = 2 semitones.
-                    result.bend_semitones = peak / 2.0
-                    if values[0] >= 1.0:
-                        # Pre-bend: the string is already pulled at the attack.
-                        result.bend_semitones = values[0] / 2.0
-                        result.bend_reach_beats = 0.0
-                    else:
-                        for point, value in zip(points, values):
-                            if value >= peak:
-                                position = float(getattr(point, "position", 0) or 0)
-                                result.bend_reach_beats = duration_beats * max(
-                                    0.0, min(1.0, position / 12.0)
-                                )
-                                break
+                (
+                    result.bend_semitones,
+                    result.bend_reach_beats,
+                    result.bend_release_semitones,
+                    result.bend_release_beats,
+                ) = _legacy_bend_curve(points, duration_beats)
 
     # Combined effects: a vibrato is one note with an effect, never several
     # note-ons. Ties are merged by the caller into the base note's duration.
@@ -1251,20 +1295,75 @@ class _GpifReader:
             result.raw_slides = markers
 
         if not muted and _property_enabled(properties.get("Bended")):
-            origin = _property_float(properties.get("BendOriginValue"))
-            destination = _property_float(properties.get("BendDestinationValue"))
-            origin_offset = _property_float(properties.get("BendDestinationOffset"))
-            # GPIF bend values use 25 units per quarter tone: 50 = 1 semitone.
-            if origin is not None and origin >= 25.0:
-                result.bend_semitones = origin / 50.0
-                result.bend_reach_beats = 0.0
-            elif destination is not None and destination >= 25.0:
-                result.bend_semitones = destination / 50.0
-                offset = 0.0 if origin_offset is None else origin_offset
-                result.bend_reach_beats = duration_beats * max(
-                    0.0, min(1.0, offset / 100.0)
-                )
+            (
+                result.bend_semitones,
+                result.bend_reach_beats,
+                result.bend_release_semitones,
+                result.bend_release_beats,
+            ) = _gpif_bend_curve(
+                origin=_property_float(properties.get("BendOriginValue")),
+                destination=_property_float(properties.get("BendDestinationValue")),
+                offset=_property_float(properties.get("BendDestinationOffset")),
+                middle1=_property_float(properties.get("BendMiddleValue1")),
+                middle2=_property_float(properties.get("BendMiddleValue2")),
+                duration_beats=duration_beats,
+            )
         return result
+
+
+def _gpif_bend_curve(
+    *,
+    origin: float | None,
+    destination: float | None,
+    offset: float | None,
+    middle1: float | None,
+    middle2: float | None,
+    duration_beats: float,
+) -> tuple[float, float, float, float]:
+    """Bend (peak, reach, release amount, release position) from GPIF properties.
+
+    GPIF stores one bend segment per note as ``origin``/``destination`` in 50
+    units per semitone plus the destination offset in percent of the note, and
+    may add two middle values. A bend up is ``origin = 0`` with the peak in the
+    destination; a release is usually written as ``origin = peak``,
+    ``destination = 0`` (the note starts at the peak and comes back down over
+    the offset). Anything else is approximated from the highest value as the
+    peak and the final destination as the release — good enough for the
+    tablature, where the curve only has to show how far and how long.
+    """
+    values = {
+        "origin": 0.0 if origin is None else max(0.0, origin),
+        "destination": 0.0 if destination is None else max(0.0, destination),
+        "middle1": 0.0 if middle1 is None else max(0.0, middle1),
+        "middle2": 0.0 if middle2 is None else max(0.0, middle2),
+    }
+    peak = max(values.values())
+    if peak < 25.0:
+        return 0.0, 0.0, 0.0, 0.0
+    semitones = peak / 50.0
+    position = max(0.0, min(1.0, (offset or 0.0) / 100.0))
+    peak_at_attack = values["origin"] >= peak - 1.0
+    reach = 0.0 if peak_at_attack else duration_beats * position
+    # The release is the value the note comes back to: the destination when it
+    # is below the peak (a release), otherwise the lower middle point — but only
+    # when a middle value actually exists.
+    release_target = values["destination"]
+    if release_target >= peak - 1.0:
+        middles = [value for value in (values["middle1"], values["middle2"]) if value > 0.0]
+        release_target = min(middles) if middles else peak
+    release_semitones = 0.0
+    release_beats = 0.0
+    if release_target < peak - 1.0 and position > 0.0:
+        release_semitones = (peak - release_target) / 50.0
+        release_beats = max(duration_beats * position, reach)
+    if release_semitones <= 0.0:
+        return semitones, max(0.0, reach), 0.0, 0.0
+    return (
+        semitones,
+        max(0.0, reach),
+        release_semitones,
+        min(release_beats, duration_beats),
+    )
 
 
 def _split_ids(value: str) -> list[str]:
@@ -1488,6 +1587,15 @@ def _build_midi(document: GuitarProDocument) -> bytes:
                 note.start_beat + note.bend_reach_beats,
                 15,
                 _pitch_wheel(target),
+            )
+        if note.bend_release_semitones > 0.01:
+            # The bend comes back down: the wheel returns towards the written
+            # pitch by the time the release completes.
+            add_lead(
+                note.start_beat
+                + max(note.bend_release_beats, note.bend_reach_beats + 0.01),
+                16,
+                _pitch_wheel(target - note.bend_release_semitones),
             )
 
     # End both tracks after the last event, not only after the last note: a

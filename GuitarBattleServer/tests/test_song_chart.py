@@ -524,6 +524,67 @@ def test_tied_note_round_trips_and_is_not_re_attacked(
     assert held["end_tick"] == 3 * int(parsed["ticks_per_beat"])
 
 
+def test_bend_release_round_trips_and_renders_the_return(db_client, db_session, admin_user):
+    """The two bend curves survive PUT/GET and the MIDI returns to the pitch."""
+    song = helpers.create_song(db_client, _admin_headers(admin_user))
+    payload = {
+        "format": "ffchart",
+        "tempo": 120,
+        "time_signature": [4, 4],
+        "tuning": [64, 59, 55, 50, 45, 40],
+        "notes": [
+            {
+                "string": 0,
+                "fret": 7,
+                "start_beat": 0.0,
+                "duration_beats": 2.0,
+                "bend_semitones": 2.0,
+                "bend_reach_beats": 0.5,
+                "bend_release_semitones": 2.0,
+                "bend_release_beats": 1.5,
+            },
+            # A release without a bend is normalised away.
+            {
+                "string": 1,
+                "fret": 5,
+                "start_beat": 2.0,
+                "duration_beats": 1.0,
+                "bend_release_semitones": 2.0,
+                "bend_release_beats": 0.5,
+            },
+        ],
+    }
+    saved = db_client.put(
+        _chart_url(song["id"]), json=payload, headers=_admin_headers(admin_user)
+    )
+    assert saved.status_code == 200, saved.text
+    notes = saved.json()["chart"]["notes"]
+    assert notes[0]["bend_semitones"] == 2.0
+    assert notes[0]["bend_reach_beats"] == 0.5
+    assert notes[0]["bend_release_semitones"] == 2.0
+    assert notes[0]["bend_release_beats"] == 1.5
+    assert notes[1]["bend_release_semitones"] == 0.0
+    assert notes[1]["bend_release_beats"] == 0.0
+
+    detail = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}", headers=_admin_headers(admin_user)
+    ).json()
+    midi_file = detail["assets"]["midi"]
+    downloaded = db_client.get(
+        f"{helpers.API}/admin/songs/{song['id']}/files/{midi_file['id']}/download",
+        headers=_admin_headers(admin_user),
+    )
+    midi = mido.MidiFile(file=io.BytesIO(downloaded.content))
+    wheels = []
+    tick = 0
+    for message in midi.tracks[1]:
+        tick += message.time
+        if message.type == "pitchwheel":
+            wheels.append((round(tick / midi.ticks_per_beat, 3), message.pitch))
+    assert (0.5, 8191) in wheels  # the peak
+    assert (1.5, 0) in wheels  # back to the written pitch
+
+
 def test_put_chart_rejects_an_invalid_string(db_client, db_session, admin_user):
     song = helpers.create_song(db_client, _admin_headers(admin_user))
     response = db_client.put(

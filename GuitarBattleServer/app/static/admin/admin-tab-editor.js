@@ -1174,18 +1174,42 @@
         }
       }
 
-      // Bend: arrow + interval above the note.
+      // Bend: two curves like the game — up from the head to the peak over the
+      // reach, then back down over the release when the chart lets it go, each
+      // labelled in Guitar Pro quarter-tone notation (how far / how long).
       if (note.bend_semitones >= 0.5 && !isDead) {
-        const fromY = y - NOTE_RADIUS - 2;
-        const toY = fromY - Math.max(10, NOTE_RADIUS * 1.2);
+        const baseY = y - NOTE_RADIUS - 2;
+        const peakY = baseY - Math.max(10, NOTE_RADIUS * 1.2);
+        const pixels = pixelsPerBeat();
+        const reach = Math.max(0, Number(note.bend_reach_beats) || 0);
+        const release = Math.max(0, Number(note.bend_release_semitones) || 0);
+        const releaseBeats = Math.max(0, Number(note.bend_release_beats) || 0);
+        const bendX = x + Math.max(6, reach * pixels);
+        const colour = "#ffc107";
+        const label = (text, cx, cy) =>
+          `<text x="${cx}" y="${cy}" fill="${colour}" font-size="10"
+                 font-family="inherit" paint-order="stroke"
+                 stroke="rgba(8,12,18,0.92)" stroke-width="3"
+                 stroke-linejoin="round">${text}</text>`;
+
         parts.push(
-          `<line x1="${x}" y1="${fromY}" x2="${x}" y2="${toY + 3}"
-                 stroke="#ffc107" stroke-width="1.6"></line>`,
-          `<polygon points="${x - 3.4},${toY + 3.4} ${x + 3.4},${toY + 3.4} ${x},${toY}"
-                    fill="#ffc107"></polygon>`,
-          `<text x="${x + 6}" y="${toY + 2}" fill="#ffc107" font-size="10"
-                 font-family="inherit">${bendLabel(note.bend_semitones)}</text>`
+          `<path d="M${x},${baseY} Q${x},${peakY} ${bendX},${peakY}" fill="none"
+                 stroke="${colour}" stroke-width="1.6" stroke-linecap="round"></path>`,
+          `<polygon points="${bendX - 3.4},${peakY + 3.4} ${bendX + 3.4},${peakY + 3.4} ${bendX},${peakY}"
+                    fill="${colour}"></polygon>`,
+          label(bendLabel(note.bend_semitones), bendX + 5, peakY - 3)
         );
+        if (release > 0 && releaseBeats > 0) {
+          // The release completes at releaseBeats from the note start.
+          const endX = x + Math.max(bendX - x + 8, releaseBeats * pixels);
+          parts.push(
+            `<path d="M${bendX},${peakY} Q${endX},${peakY} ${endX},${baseY}" fill="none"
+                   stroke="${colour}" stroke-width="1.6" stroke-linecap="round"></path>`,
+            `<polygon points="${endX - 3.4},${baseY - 3.4} ${endX + 3.4},${baseY - 3.4} ${endX},${baseY}"
+                      fill="${colour}"></polygon>`,
+            label(bendLabel(release), endX + 5, baseY - 3)
+          );
+        }
       }
     }
 

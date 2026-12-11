@@ -123,6 +123,12 @@ class ChartNote(BaseModel):
     slide_target_fret: int | None = Field(default=None, ge=0, le=MAX_FRET)
     bend_semitones: float = Field(default=0.0, ge=0.0, le=12.0)
     bend_reach_beats: float = Field(default=0.0, ge=0.0, le=8.0)
+    #: Release of the bend back towards the written pitch: how many semitones
+    #: come back down (0 = the bend is held to the end) and when the release
+    #: completes, in beats from the note start. Additive: an older client keeps
+    #: drawing only the bend up.
+    bend_release_semitones: float = Field(default=0.0, ge=0.0, le=12.0)
+    bend_release_beats: float = Field(default=0.0, ge=0.0, le=8.0)
     dead: bool = False
     #: Tie continuation (Guitar Pro ``NoteType.tie`` / ``<Tie destination>``).
     #: The note keeps its written start, duration, string, fret and velocity —
@@ -181,6 +187,17 @@ class ChartNote(BaseModel):
         if self.bend_semitones < 0.5:
             self.bend_semitones = 0.0
             self.bend_reach_beats = 0.0
+
+        # A release only exists together with a bend, and it can never come
+        # back further than the bend went up.
+        self.bend_release_semitones = min(
+            max(0.0, self.bend_release_semitones), self.bend_semitones
+        )
+        if self.bend_release_semitones < 0.01 or self.bend_release_beats <= 0.0:
+            self.bend_release_semitones = 0.0
+            self.bend_release_beats = 0.0
+        else:
+            self.bend_release_beats = min(self.bend_release_beats, 8.0)
 
         return self
 

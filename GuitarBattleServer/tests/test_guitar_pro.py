@@ -20,6 +20,7 @@ from app.services.guitar_pro import (
     GuitarProParseError,
     GuitarProUnsupportedFormat,
     guitar_pro_to_midi,
+    parse_guitar_pro_document,
 )
 from app.services.midi_parser import parse_midi
 
@@ -215,6 +216,37 @@ def test_gp5_import_writes_bend_with_rpn_and_pitch_wheel():
 
     wheels = [message.pitch for message in messages if message.type == "pitchwheel"]
     assert 8191 in wheels
+
+
+def test_gp5_bend_release_keeps_the_return_curve():
+    """A bend played up and released carries both amounts and their timing."""
+    data = _build_gp5(
+        notes=[(1, 2, guitarpro.NoteType.normal, [(0, 0), (6, 4), (12, 0)])]
+    )
+    note = parse_guitar_pro_document(data, "bend.gp5").notes[0]
+    # Quarter tones: 4 at position 6 (half the quarter note), back to 0 at 12.
+    assert note.bend_semitones == pytest.approx(2.0)
+    assert note.bend_reach_beats == pytest.approx(0.5)
+    assert note.bend_release_semitones == pytest.approx(2.0)
+    assert note.bend_release_beats == pytest.approx(1.0)
+
+
+def test_gp5_bend_held_at_the_peak_has_no_release():
+    held = _build_gp5(
+        notes=[(1, 2, guitarpro.NoteType.normal, [(0, 0), (6, 4), (12, 4)])]
+    )
+    note = parse_guitar_pro_document(held, "held.gp5").notes[0]
+    assert note.bend_semitones == pytest.approx(2.0)
+    assert note.bend_release_semitones == pytest.approx(0.0)
+    assert note.bend_release_beats == pytest.approx(0.0)
+
+    pre_bend = _build_gp5(
+        notes=[(1, 2, guitarpro.NoteType.normal, [(0, 4), (6, 4)])]
+    )
+    note = parse_guitar_pro_document(pre_bend, "prebend.gp5").notes[0]
+    assert note.bend_semitones == pytest.approx(2.0)
+    assert note.bend_reach_beats == pytest.approx(0.0)
+    assert note.bend_release_semitones == pytest.approx(0.0)
 
 
 def test_gp7_zip_import_reads_gpif_and_dead_note():

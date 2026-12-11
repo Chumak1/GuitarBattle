@@ -429,6 +429,12 @@ def chart_from_document(document: GuitarProDocument, *, source: str) -> dict:
                 ),
                 "bend_semitones": max(0.0, float(note.bend_semitones or 0.0)),
                 "bend_reach_beats": max(0.0, float(note.bend_reach_beats or 0.0)),
+                "bend_release_semitones": max(
+                    0.0, float(note.bend_release_semitones or 0.0)
+                ),
+                "bend_release_beats": max(
+                    0.0, float(note.bend_release_beats or 0.0)
+                ),
                 "effects": list(note.effects or []),
                 "dead": bool(note.muted),
                 # A tie head is written like the note it continues (same fret,
@@ -628,6 +634,10 @@ def chart_to_document(chart: dict) -> GuitarProDocument:
         )
         converted.bend_semitones = float(note.get("bend_semitones") or 0.0)
         converted.bend_reach_beats = float(note.get("bend_reach_beats") or 0.0)
+        converted.bend_release_semitones = float(
+            note.get("bend_release_semitones") or 0.0
+        )
+        converted.bend_release_beats = float(note.get("bend_release_beats") or 0.0)
 
         if technique == "slide" and not dead:
             target_fret = note.get("slide_target_fret")

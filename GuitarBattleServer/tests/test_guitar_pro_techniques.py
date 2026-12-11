@@ -316,6 +316,49 @@ def test_slide_never_replaces_a_hammer_on_target():
 
 
 # ---------------------------------------------------------------------------
+# Bends
+# ---------------------------------------------------------------------------
+def test_gpif_bend_release_is_imported():
+    """``origin = peak``, ``destination = 0``: the note starts bent and comes back."""
+    properties = (
+        '<Property name="Bended"><Enable /></Property>'
+        '<Property name="BendOriginValue"><Float>100</Float></Property>'
+        '<Property name="BendDestinationValue"><Float>0</Float></Property>'
+        '<Property name="BendDestinationOffset"><Float>100</Float></Property>'
+    )
+    data = _build_gpif(
+        bars=[[(0, [0])]],
+        notes=[_note(0, 5, properties=properties)],
+    )
+
+    note = _strings_notes(_parse_gpif(data))[0]
+    # 100 GPIF units = 2 semitones; the release completes at the note end.
+    assert note.bend_semitones == pytest.approx(2.0)
+    assert note.bend_reach_beats == pytest.approx(0.0)
+    assert note.bend_release_semitones == pytest.approx(2.0)
+    assert note.bend_release_beats == pytest.approx(1.0)
+
+
+def test_gpif_bend_up_has_no_release():
+    properties = (
+        '<Property name="Bended"><Enable /></Property>'
+        '<Property name="BendOriginValue"><Float>0</Float></Property>'
+        '<Property name="BendDestinationValue"><Float>100</Float></Property>'
+        '<Property name="BendDestinationOffset"><Float>50</Float></Property>'
+    )
+    data = _build_gpif(
+        bars=[[(0, [0])]],
+        notes=[_note(0, 5, properties=properties)],
+    )
+
+    note = _strings_notes(_parse_gpif(data))[0]
+    assert note.bend_semitones == pytest.approx(2.0)
+    assert note.bend_reach_beats == pytest.approx(0.5)
+    assert note.bend_release_semitones == pytest.approx(0.0)
+    assert note.bend_release_beats == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
 # Ties
 # ---------------------------------------------------------------------------
 def test_tie_head_is_kept_as_a_note_with_the_flag():
