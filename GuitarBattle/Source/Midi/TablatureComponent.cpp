@@ -1259,9 +1259,11 @@ void TablatureComponent::paint(juce::Graphics& g)
             if (it->isTied)
                 continue;
 
-            // How far the tie chain of this note reaches: every following note
-            // of the same string and pitch that is flagged as tied and starts
-            // where the chain currently ends.
+            // How far the tie chain of this note reaches. The chain continues
+            // only through tied heads of the same string and pitch; the first
+            // real attack on that string (or another pitch in the way) ends it,
+            // otherwise the capsule would run across later notes and they would
+            // appear to overlap.
             double capsuleEndBeat = it->startBeat
                 + juce::jmax(0.0, it->durationBeats);
 
@@ -1270,14 +1272,17 @@ void TablatureComponent::paint(juce::Graphics& g)
                 if (next->startBeat > capsuleEndBeat + 16.0)
                     break;
 
-                if (! next->isTied
-                    || next->stringIndex != it->stringIndex
-                    || next->midiNote != it->midiNote)
+                if (next->stringIndex != it->stringIndex)
                     continue;
 
-                if (next->startBeat >= capsuleEndBeat - 1.0e-3)
-                    capsuleEndBeat = next->startBeat
-                        + juce::jmax(0.0, next->durationBeats);
+                if (next->startBeat < capsuleEndBeat - 1.0e-3)
+                    continue; // chord member or an earlier overlapping note
+
+                if (! next->isTied || next->midiNote != it->midiNote)
+                    break; // a new attack ends the chain
+
+                capsuleEndBeat = next->startBeat
+                    + juce::jmax(0.0, next->durationBeats);
             }
 
             // A long tied note is still visible after its head left the card:
