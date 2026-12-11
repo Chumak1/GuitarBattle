@@ -101,6 +101,18 @@ struct TabNote
     // bend was already at its peak when the note started (pre-bend).
     double bendReachBeats = 0.0;
 
+    //: Release after the peak: how far the pitch comes back down (semitones)
+    //: and when it has arrived (beats after the note start). 0 = the bend is
+    //: held to the end of the note, so the tablature draws only the up curve.
+    double bendReleaseSemitones = 0.0;
+    double bendReleaseBeats = 0.0;
+
+    bool hasBendRelease() const noexcept
+    {
+        return bendReleaseSemitones > 0.01
+            && bendReleaseBeats > bendReachBeats + 0.01;
+    }
+
     bool isSlide() const noexcept { return technique == TabTechnique::slide; }
 
     bool isLegato() const noexcept

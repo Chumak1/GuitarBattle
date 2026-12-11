@@ -186,6 +186,12 @@ namespace TabChart
 
         note.bendSemitones = static_cast<double> (object.getProperty ("bend_semitones", 0.0));
         note.bendReachBeats = static_cast<double> (object.getProperty ("bend_reach_beats", 0.0));
+        // Release after the peak: the tablature draws the way back down and
+        // prints how much is released.
+        note.bendReleaseSemitones = static_cast<double> (
+            object.getProperty ("bend_release_semitones", 0.0));
+        note.bendReleaseBeats = static_cast<double> (
+            object.getProperty ("bend_release_beats", 0.0));
 
         if (note.technique == TabTechnique::slide)
         {

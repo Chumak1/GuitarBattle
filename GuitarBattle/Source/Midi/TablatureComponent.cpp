@@ -896,53 +896,99 @@ void TablatureComponent::drawNote(juce::Graphics& g,
                    juce::Justification::centred, false);
     }
 
-    // A bend is drawn as an arrow above the fret digit plus the interval, so
-    // the player sees what the chart asks for before the note arrives. A dead
-    // note has no pitch to bend, and a slide uses its own glyph instead.
+    // A bend is a curve, not an arrow: up from the head to the peak over
+    // bendReachBeats, then — when the chart releases it — a second curve back
+    // down over bendReleaseBeats. Each arc prints its interval in Guitar Pro
+    // notation (quarter tones: 1/4, 1/2, 3/4, 1, 1 1/2, ...).
     if (note.hasBend() && ! note.isMuted && ! note.isSlide())
     {
-        const auto bendColour = isPast ? colour.withAlpha(0.35f) : UiColors::accent;
-
-        const float fromY = y - noteRadius - 1.5f;
-        const float toY = fromY - juce::jmax(9.0f, noteRadius * 1.1f);
-
-        g.setColour(bendColour);
-        g.drawLine(x, fromY, x, toY + 3.0f, 1.6f);
-
-        juce::Path head;
-        head.addTriangle(x - 3.2f, toY + 3.4f,
-                         x + 3.2f, toY + 3.4f,
-                         x, toY);
-        g.fillPath(head);
-
-        // Guitar Pro names a bend in quarter tones and keeps the fraction:
-        // 1/4, 1/2, 3/4, 1, 1 1/4, 1 1/2, ... A GP half-step bend is "1/2",
-        // not "1"; the old code printed the semitone count itself.
-        juce::String interval;
-        const int quarterTones = juce::jmax(
-            1, juce::roundToInt(std::abs(note.bendSemitones) * 2.0));
-        const int wholeSteps = quarterTones / 4;
-        const int fraction = quarterTones % 4;
-
-        if (fraction == 0)
+        const auto bendName = [] (double semitones) -> juce::String
         {
-            interval = juce::String(wholeSteps);
-        }
-        else
-        {
+            const int quarterTones = juce::jmax(
+                1, juce::roundToInt(std::abs(semitones) * 2.0));
+            const int wholeSteps = quarterTones / 4;
+            const int fraction = quarterTones % 4;
+
+            if (fraction == 0)
+                return juce::String(wholeSteps);
+
             const char* suffix = fraction == 1 ? "1/4"
                                : fraction == 2 ? "1/2"
                                                : "3/4";
 
-            interval = wholeSteps > 0
+            return wholeSteps > 0
                 ? juce::String(wholeSteps) + " " + suffix
                 : juce::String(suffix);
+        };
+
+        const auto bendColour = isPast ? colour.withAlpha(0.40f)
+                                       : UiColors::accent;
+        const float baseY = y - noteRadius - 2.5f;
+        const float peakHeight = juce::jlimit(
+            6.0f, 26.0f,
+            5.0f + static_cast<float>(std::abs(note.bendSemitones)) * 3.2f);
+        const float reachX = x + juce::jmax(
+            6.0f, static_cast<float>(note.bendReachBeats * pixelsPerBeat));
+        const float peakY = baseY - peakHeight;
+
+        g.setColour(bendColour);
+
+        juce::Path up;
+        up.startNewSubPath(x, baseY);
+        up.quadraticTo((x + reachX) * 0.5f, baseY - peakHeight * 1.15f,
+                       reachX, peakY);
+        g.strokePath(up, juce::PathStrokeType(1.6f,
+                                              juce::PathStrokeType::curved,
+                                              juce::PathStrokeType::rounded));
+
+        {
+            juce::Path arrow;
+            arrow.addTriangle(reachX - 3.0f, peakY + 4.0f,
+                              reachX + 3.0f, peakY + 4.0f,
+                              reachX, peakY - 1.0f);
+            g.fillPath(arrow);
         }
 
         g.setFont(GameUi::heading(juce::jmax(9.0f, noteRadius * 0.85f)));
-        g.drawText(interval,
-                   juce::Rectangle<float>(x + 5.0f, toY - 5.0f, 34.0f, 12.0f),
+        g.drawText(bendName(note.bendSemitones),
+                   juce::Rectangle<float>(reachX + 5.0f, peakY - 5.0f,
+                                          40.0f, 12.0f),
                    juce::Justification::centredLeft, false);
+
+        if (note.hasBendRelease())
+        {
+            const float releaseX = reachX + juce::jmax(
+                8.0f,
+                static_cast<float>((note.bendReleaseBeats
+                                    - note.bendReachBeats) * pixelsPerBeat));
+            const float dropRatio = juce::jlimit(
+                0.15f, 1.0f,
+                static_cast<float>(note.bendReleaseSemitones
+                                   / juce::jmax(0.01, note.bendSemitones)));
+            const float endY = peakY + peakHeight * dropRatio;
+
+            juce::Path down;
+            down.startNewSubPath(reachX, peakY);
+            down.quadraticTo((reachX + releaseX) * 0.5f,
+                             peakY + peakHeight * dropRatio * 0.9f,
+                             releaseX, endY);
+            g.strokePath(down, juce::PathStrokeType(1.6f,
+                                                    juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
+
+            {
+                juce::Path arrow;
+                arrow.addTriangle(releaseX - 3.0f, endY - 4.0f,
+                                  releaseX + 3.0f, endY - 4.0f,
+                                  releaseX, endY + 1.0f);
+                g.fillPath(arrow);
+            }
+
+            g.drawText(bendName(note.bendReleaseSemitones),
+                       juce::Rectangle<float>(releaseX + 5.0f, endY - 5.0f,
+                                              40.0f, 12.0f),
+                       juce::Justification::centredLeft, false);
+        }
     }
 }
 
