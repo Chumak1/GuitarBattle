@@ -404,14 +404,23 @@ namespace TabChart
     }
 
     /** Assigns a sensible fretting finger to every note that did not carry an
-        explicit Guitar Pro finger (-1). The hand sits in a four-fret window;
-        the finger is the fret's offset inside it. Open strings stay open. This
-        runs after the chart is fitted to the player's instrument, so colours
-        follow the positions the player actually sees.
+        explicit Guitar Pro finger (-1). The hand sits in a four-fret window
+        with the index finger on ``anchorFret``; the finger is the fret's offset
+        inside that window. Open strings stay open.
+
+        The hand only moves when a fret really leaves the window:
+        - down -> the index takes the note;
+        - up -> a step up puts the note on the pinky (a normal run), while a
+          leap puts it on the ring. The old code re-anchored on every
+          out-of-window note (``fret - 1``), so 15 and 19 both got the middle
+          finger and leaps looked unplayable. Index and ring are preferred
+          because they are the strongest fingers; the pinky is the exception.
     */
     inline void assignFingers (std::vector<TabNote>& notes)
     {
-        int handPosition = 1;
+        int anchorFret = 1;
+        bool anchorSet = false;
+        int previousFret = 0;
 
         for (auto& note : notes)
         {
@@ -421,13 +430,27 @@ namespace TabChart
             if (note.fret <= 0)
             {
                 note.finger = 0;
+                previousFret = 0;
                 continue;
             }
 
-            if (note.fret < handPosition || note.fret > handPosition + 3)
-                handPosition = juce::jmax (1, note.fret - 1);
+            if (! anchorSet)
+            {
+                anchorFret = note.fret;
+                anchorSet = true;
+            }
+            else if (note.fret < anchorFret)
+            {
+                anchorFret = note.fret; // move the hand down to the index
+            }
+            else if (note.fret > anchorFret + 3)
+            {
+                const bool stepUp = previousFret >= anchorFret + 3;
+                anchorFret = juce::jmax (1, note.fret - (stepUp ? 3 : 2));
+            }
 
-            note.finger = juce::jlimit (1, 4, note.fret - handPosition + 1);
+            note.finger = juce::jlimit (1, 4, note.fret - anchorFret + 1);
+            previousFret = note.fret;
         }
     }
 }
