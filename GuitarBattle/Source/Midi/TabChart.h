@@ -410,11 +410,12 @@ namespace TabChart
 
         The hand only moves when a fret really leaves the window:
         - down -> the index takes the note;
-        - up -> a step up puts the note on the pinky (a normal run), while a
-          leap puts it on the ring. The old code re-anchored on every
-          out-of-window note (``fret - 1``), so 15 and 19 both got the middle
-          finger and leaps looked unplayable. Index and ring are preferred
-          because they are the strongest fingers; the pinky is the exception.
+        - a leap of four frets (index to pinky stretch, e.g. 15 -> 19) keeps
+          the hand and lands on the pinky, which is how such a leap is played;
+        - a larger leap moves the hand and lands on the ring, a step up on the
+          pinky. The old code re-anchored on every out-of-window note
+          (``fret - 1``), so 15 and 19 both got the middle finger and leaps
+          looked unplayable.
     */
     inline void assignFingers (std::vector<TabNote>& notes)
     {
@@ -445,8 +446,14 @@ namespace TabChart
             }
             else if (note.fret > anchorFret + 3)
             {
-                const bool stepUp = previousFret >= anchorFret + 3;
-                anchorFret = juce::jmax (1, note.fret - (stepUp ? 3 : 2));
+                // A four-fret stretch (15 -> 19) is played with the pinky
+                // without moving the hand; anything wider shifts the position.
+                if (note.fret != anchorFret + 4
+                    || previousFret >= anchorFret + 3)
+                {
+                    const bool stepUp = previousFret >= anchorFret + 3;
+                    anchorFret = juce::jmax (1, note.fret - (stepUp ? 3 : 2));
+                }
             }
 
             note.finger = juce::jlimit (1, 4, note.fret - anchorFret + 1);
