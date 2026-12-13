@@ -2183,8 +2183,9 @@ void MainComponent::getNextAudioBlock(
             for (const auto& note : notes)
             {
                 // A tie head is not a new attack: the chain sounds once, from
-                // its first note, for the whole chain length.
-                if (note.isTied)
+                // its first note, for the whole chain length. A slide likewise
+                // glides into its destination, so the arrival is not struck.
+                if (note.isTied || note.isSlideDestination)
                     continue;
 
                 const double noteStartSample =
@@ -2267,17 +2268,24 @@ void MainComponent::getNextAudioBlock(
                     const double release = noteElapsedSamples > releaseStart
                         ? juce::jmax(0.0, 1.0 - (noteElapsedSamples - releaseStart) / juce::jmax(1.0, noteLength - releaseStart)) : 1.0;
 
-                    // A bend is a pitch gesture, not another note: ramp the
-                    // playback rate up to the peak and back down on release.
+                    // A bend and a slide are pitch gestures, not new notes: ramp
+                    // the playback rate to the target and hold it (a bend can
+                    // come back down on release). A slide glides to the exact
+                    // destination pitch resolved on the message thread.
                     double pitchOffset = 0.0;
                     if (note.hasBend())
                     {
+                        const double gestureSemitones =
+                            note.isSlide()
+                            && std::abs(note.slidePitchSemitones) > 0.01
+                                ? note.slidePitchSemitones
+                                : note.bendSemitones;
                         const double beatsElapsed = noteElapsedSamples / samplesPerBeat;
                         const double reach = juce::jmax(0.01, note.bendReachBeats);
 
                         if (beatsElapsed < reach)
                         {
-                            pitchOffset = note.bendSemitones * (beatsElapsed / reach);
+                            pitchOffset = gestureSemitones * (beatsElapsed / reach);
                         }
                         else if (note.hasBendRelease())
                         {
@@ -2285,12 +2293,12 @@ void MainComponent::getNextAudioBlock(
                                 0.01, note.bendReleaseBeats - note.bendReachBeats);
                             const double intoRelease = juce::jlimit(
                                 0.0, 1.0, (beatsElapsed - note.bendReachBeats) / releaseBeats);
-                            pitchOffset = note.bendSemitones
+                            pitchOffset = gestureSemitones
                                 - note.bendReleaseSemitones * intoRelease;
                         }
                         else
                         {
-                            pitchOffset = note.bendSemitones;
+                            pitchOffset = gestureSemitones;
                         }
                     }
 

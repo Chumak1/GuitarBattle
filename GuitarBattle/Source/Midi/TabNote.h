@@ -118,6 +118,14 @@ struct TabNote
             && bendReleaseBeats > bendReachBeats + 0.01;
     }
 
+    //: True for the note a slide arrives on: the pitch already glided there,
+    //: so the synth must not strike it again.
+    bool isSlideDestination = false;
+
+    //: Exact glide for a slide, in semitones (destination pitch minus this
+    //: note's pitch). Resolved on the message thread; 0 = use bendSemitones.
+    double slidePitchSemitones = 0.0;
+
     bool isSlide() const noexcept { return technique == TabTechnique::slide; }
 
     bool isLegato() const noexcept

@@ -1021,6 +1021,37 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 // player's neck, so the tablature colours stay meaningful.
                 TabChart::assignFingers(parsedNotes);
 
+                // Slides: the source note glides to the destination pitch and
+                // the destination is not struck again (the pitch already
+                // arrived). The exact interval is taken from the destination
+                // note, not from the written fret difference, so the glide lands
+                // on the right pitch even when the fit moved it.
+                for (size_t i = 0; i < parsedNotes.size(); ++i)
+                {
+                    auto& slide = parsedNotes[i];
+
+                    if (! slide.isSlide() || slide.slideTargetFret < 0)
+                        continue;
+
+                    for (size_t j = i + 1; j < parsedNotes.size(); ++j)
+                    {
+                        auto& destination = parsedNotes[j];
+
+                        if (destination.startBeat - slide.startBeat > 8.0)
+                            break;
+
+                        if (destination.stringIndex != slide.stringIndex
+                            || destination.fret != slide.slideTargetFret)
+                            continue;
+
+                        destination.isSlideDestination = true;
+                        slide.slidePitchSemitones =
+                            static_cast<double>(destination.midiNote
+                                                - slide.midiNote);
+                        break;
+                    }
+                }
+
                 // A tie chain sounds as one attack held to the end of the
                 // chain. The length is stored on the first note here, on the
                 // message thread; the audio callback only reads it.
