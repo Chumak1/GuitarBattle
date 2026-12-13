@@ -2183,9 +2183,10 @@ void MainComponent::getNextAudioBlock(
             for (const auto& note : notes)
             {
                 // A tie head is not a new attack: the chain sounds once, from
-                // its first note, for the whole chain length. A slide likewise
-                // glides into its destination, so the arrival is not struck.
-                if (note.isTied || note.isSlideDestination)
+                // its first note, for the whole chain length. A slide keeps its
+                // landing attack (the source glides and the landing is picked),
+                // otherwise the sound falls silent between the two notes.
+                if (note.isTied)
                     continue;
 
                 const double noteStartSample =
