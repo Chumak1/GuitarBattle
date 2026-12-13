@@ -1021,6 +1021,44 @@ bool MainComponent::loadSongMidi(const juce::String& songId)
                 // player's neck, so the tablature colours stay meaningful.
                 TabChart::assignFingers(parsedNotes);
 
+                // A tie chain sounds as one attack held to the end of the
+                // chain. The length is stored on the first note here, on the
+                // message thread; the audio callback only reads it.
+                for (size_t i = 0; i < parsedNotes.size(); ++i)
+                {
+                    auto& note = parsedNotes[i];
+                    note.playbackDurationBeats = juce::jmax(0.01, note.durationBeats);
+
+                    if (note.isTied)
+                        continue;
+
+                    double chainEnd = note.startBeat
+                        + juce::jmax(0.0, note.durationBeats);
+
+                    for (size_t j = i + 1; j < parsedNotes.size(); ++j)
+                    {
+                        const auto& next = parsedNotes[j];
+
+                        if (next.startBeat > chainEnd + 16.0)
+                            break;
+
+                        if (next.stringIndex != note.stringIndex)
+                            continue;
+
+                        if (next.startBeat < chainEnd - 1.0e-3)
+                            continue;
+
+                        if (! next.isTied || next.midiNote != note.midiNote)
+                            break;
+
+                        chainEnd = next.startBeat
+                            + juce::jmax(0.0, next.durationBeats);
+                    }
+
+                    note.playbackDurationBeats = juce::jmax(
+                        note.playbackDurationBeats, chainEnd - note.startBeat);
+                }
+
                 appendAudioDebugLog("CHART OK notes="
                                     + juce::String(static_cast<int>(parsedNotes.size()))
                                     + " revision=" + juce::String(found->chartRevision)

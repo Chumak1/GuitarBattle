@@ -87,6 +87,11 @@ struct TabNote
     double startBeat = 0.0;
     double durationBeats = 0.0;
 
+    //: Length of the whole tie chain this note starts, in beats. The tablature
+    //: draws the capsule to this point and the MIDI guitar sounds one attack
+    //: held for it; 0 means "same as durationBeats" (a plain note).
+    double playbackDurationBeats = 0.0;
+
     // A bend written in the chart: the player starts on ``midiNote`` and pulls
     // the string up by this many semitones. 0 = a plain note. The value is the
     // peak upward bend found in the MIDI pitch-wheel data of the note, so a

@@ -960,7 +960,9 @@ float MainComponent::renderBackingSample(int instrument, int midiNote, double el
     return (a+(b-a)*frac)/static_cast<float>(juce::jmax(1,region.audio.getNumChannels()));
 }
 
-float MainComponent::renderGuitarSample(int midiNote, double elapsedOutputSamples, double outputSampleRate) const
+float MainComponent::renderGuitarSample(int midiNote, double elapsedOutputSamples,
+                                        double outputSampleRate,
+                                        double pitchOffsetSemitones) const
 {
     if (!guitarSamplesLoaded.load(std::memory_order_acquire)
         || midiNote < 0 || midiNote >= 128 || outputSampleRate <= 0.0)
@@ -975,7 +977,11 @@ float MainComponent::renderGuitarSample(int midiNote, double elapsedOutputSample
     if (totalSamples < 2)
         return 0.0f;
 
-    const double pitchRatio = std::pow(2.0, static_cast<double>(midiNote - region.rootKey) / 12.0);
+    // A bend offsets the pitch continuously; the region is still chosen for the
+    // written note, so only the playback rate changes.
+    const double pitchRatio = std::pow(
+        2.0,
+        (static_cast<double>(midiNote - region.rootKey) + pitchOffsetSemitones) / 12.0);
     double sourcePosition = (elapsedOutputSamples / outputSampleRate) * region.sourceSampleRate * pitchRatio;
 
     if (region.looping && region.loopEnd > region.loopStart && sourcePosition >= region.loopEnd)
@@ -2176,10 +2182,18 @@ void MainComponent::getNextAudioBlock(
             // UI) while sustained notes were sounding.
             for (const auto& note : notes)
             {
+                // A tie head is not a new attack: the chain sounds once, from
+                // its first note, for the whole chain length.
+                if (note.isTied)
+                    continue;
+
                 const double noteStartSample =
                     static_cast<double>(getSongSampleForBeat(note.startBeat));
+                const double playbackBeats = note.playbackDurationBeats > 0.0
+                    ? note.playbackDurationBeats
+                    : note.durationBeats;
                 const double noteLength =
-                    juce::jmax(0.08, note.durationBeats * samplesPerBeat);
+                    juce::jmax(0.08, playbackBeats * samplesPerBeat);
                 const double noteEndSample = noteStartSample + noteLength;
 
                 if (noteStartSample < static_cast<double>(songStart))
@@ -2252,18 +2266,49 @@ void MainComponent::getNextAudioBlock(
                     const double releaseStart = noteLength * 0.82;
                     const double release = noteElapsedSamples > releaseStart
                         ? juce::jmax(0.0, 1.0 - (noteElapsedSamples - releaseStart) / juce::jmax(1.0, noteLength - releaseStart)) : 1.0;
+
+                    // A bend is a pitch gesture, not another note: ramp the
+                    // playback rate up to the peak and back down on release.
+                    double pitchOffset = 0.0;
+                    if (note.hasBend())
+                    {
+                        const double beatsElapsed = noteElapsedSamples / samplesPerBeat;
+                        const double reach = juce::jmax(0.01, note.bendReachBeats);
+
+                        if (beatsElapsed < reach)
+                        {
+                            pitchOffset = note.bendSemitones * (beatsElapsed / reach);
+                        }
+                        else if (note.hasBendRelease())
+                        {
+                            const double releaseBeats = juce::jmax(
+                                0.01, note.bendReleaseBeats - note.bendReachBeats);
+                            const double intoRelease = juce::jlimit(
+                                0.0, 1.0, (beatsElapsed - note.bendReachBeats) / releaseBeats);
+                            pitchOffset = note.bendSemitones
+                                - note.bendReleaseSemitones * intoRelease;
+                        }
+                        else
+                        {
+                            pitchOffset = note.bendSemitones;
+                        }
+                    }
+
                     float noteSample = 0.0f;
                     if (guitarSamplesLoaded.load(std::memory_order_relaxed))
                     {
                         // Recorded clean electric-guitar sample, pitch-shifted from
                         // its nearest mapped key and looped for sustained MIDI notes.
-                        noteSample = renderGuitarSample(note.midiNote, noteElapsedSamples, sr);
+                        noteSample = renderGuitarSample(note.midiNote,
+                                                        noteElapsedSamples, sr,
+                                                        pitchOffset);
                     }
                     else
                     {
                         // Keep the known-working v28 tone as a fallback when the
                         // optional sample bank has not yet been installed.
-                        const double frequency = juce::MidiMessage::getMidiNoteInHertz(note.midiNote);
+                        const double frequency = juce::MidiMessage::getMidiNoteInHertz(note.midiNote)
+                            * std::pow(2.0, pitchOffset / 12.0);
                         const double attack = 1.0 - std::exp(-t * 90.0);
                         const double decay = std::exp(-t * 2.7);
                         const double fundamental = std::sin(juce::MathConstants<double>::twoPi * frequency * t);

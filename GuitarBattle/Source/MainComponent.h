@@ -1301,7 +1301,9 @@ private:
     std::atomic<bool> deadNoteSampleLoaded{ false };
 
     void loadGuitarSampleBank(const juce::File& assetsRoot);
-    float renderGuitarSample(int midiNote, double elapsedOutputSamples, double outputSampleRate) const;
+    float renderGuitarSample(int midiNote, double elapsedOutputSamples,
+                             double outputSampleRate,
+                             double pitchOffsetSemitones = 0.0) const;
 
     juce::AudioFormatManager audioFormatManager;
 
