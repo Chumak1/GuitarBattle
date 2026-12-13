@@ -166,7 +166,10 @@ void MainComponent::refreshServerCampaigns (bool silent)
 
     juce::Component::SafePointer<MainComponent> safeThis (this);
 
-    apiClient.getJson ("/campaigns", {}, 8000,
+    // The Bearer token is required for test towers: the server returns only
+    // public campaigns to an anonymous caller, so a tower whose access list
+    // names this player stayed hidden until the token was sent here.
+    apiClient.getJson ("/campaigns", onlineAccessToken, 8000,
         [safeThis] (ApiClient::Response reply)
         {
             auto* self = safeThis.getComponent();
