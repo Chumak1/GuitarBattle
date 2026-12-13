@@ -26,6 +26,7 @@ from app.services.song_access import (
     song_is_visible,
 )
 from app.services.song_chart import repair_stored_midi_chart
+from app.services.song_order import SONG_ORDER
 from app.services.song_assets import (
     ASSET_ROLES,
     PREVIEW_ROLE,
@@ -150,11 +151,13 @@ def list_songs(
     * anonymous -> published songs without testers;
     * signed-in player -> those, plus a published *test* song they are listed
       for in ``song_access``;
-    * administrator with ``include_drafts=1`` -> everything, including drafts.
+    * administrator -> the same rule as a player, plus *everything* (drafts
+      included) with ``include_drafts=1``.
 
-    An administrator without ``include_drafts`` sees the same public catalogue
-    as everybody else: the desktop client now always sends its token, so the
-    token alone must not start leaking drafts.
+    The token alone never expands the catalogue. ``include_drafts`` is the
+    administrator's explicit preview flag, and a published test song follows the
+    logic of a test tower: being listed in ``song_access`` is what makes it
+    visible, for an administrator account exactly like any other.
 
     Songs holding a Daily Challenge slot (``daily_weekday IS NOT NULL``) are not
     part of the ordinary catalogue. They stay reachable by slug — see
@@ -182,7 +185,9 @@ def list_songs(
     songs = db.scalars(
         select(Song)
         .where(*filters)
-        .order_by(Song.title.asc(), Song.id.asc())
+        # The game appends these items in the order returned, so this clause is
+        # the Practice catalogue order the administrator edits in the panel.
+        .order_by(*SONG_ORDER)
         .limit(limit)
         .offset(offset)
     ).all()

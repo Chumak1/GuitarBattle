@@ -27,12 +27,12 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | GET | `/auth/me` | Bearer | профиль, аддитивно `privacy_consent_at` (`str \| null`), `is_admin` (`bool`, по умолчанию `false`), `avatar_image_url` (`str \| null`, `/media/avatars/...`) и выбор персонажа: `character_id` (`int \| null`), `character_name` (`str \| null`), `character_sheet_url` (`str \| null`) |
 | PATCH | `/auth/me` | `display_name?`, `username?`, `character_id?` (хотя бы одно поле в теле; `username` — 3–32 символа `[A-Za-z0-9_.-]`, приводится к нижнему регистру, 409 если занят; `character_id: null` снимает выбор, неизвестный id — 422 `Unknown character_id`, не принадлежащий игроку — 422 `Character is locked`) | профиль |
 | POST | `/auth/change-password` | Bearer, `current_password`, `new_password` | 204, без тела; старые токены инвалидируются |
-| GET | `/songs` | `search?`, `genre?`, `difficulty?`, `include_drafts?`, `limit`, `offset`; Bearer **опционально** | список опубликованных **без** песен со слотом Daily Challenge; у каждого элемента `readiness`, `preview_url` (`str \| null`, абсолютный URL), `is_published` (`bool`), аддитивные `is_test` (`bool` — опубликованная песня со списком тестировщиков) и `audio_mode` (`stems`/`instrumental`), а также `time_signature_numerator` / `time_signature_denominator`. Видимость: аноним — опубликованные без тестировщиков; с токеном — плюс свои test-песни (`song_access`); `include_drafts=1` **и** admin-JWT добавляет черновики. Токен без `include_drafts` у админа публичный каталог не расширяет. Некорректный/истёкший `Authorization` → **401** (клиент делает `/auth/refresh` и повторяет) |
+| GET | `/songs` | `search?`, `genre?`, `difficulty?`, `include_drafts?`, `limit`, `offset`; Bearer **опционально** | список опубликованных **без** песен со слотом Daily Challenge, **в порядке каталога** `(sort_order, created_at, id)` — это и есть порядок раздела «Практика» в игре (клиент добавляет элементы в порядке ответа); у каждого элемента `readiness`, `preview_url` (`str \| null`, абсолютный URL), `is_published` (`bool`), аддитивные `sort_order` (`int`), `is_test` (`bool` — опубликованная песня со списком тестировщиков) и `audio_mode` (`stems`/`instrumental`), а также `time_signature_numerator` / `time_signature_denominator`. Видимость: аноним — опубликованные без тестировщиков; с токеном — плюс свои test-песни (`song_access`), **включая админский аккаунт** (test-песня = test-башня: видит тот, кто в списке); `include_drafts=1` **и** admin-JWT добавляет черновики. Токен без `include_drafts` у админа публичный каталог не расширяет. Некорректный/истёкший `Authorization` → **401** (клиент делает `/auth/refresh` и повторяет) |
 | GET | `/songs/{slug}` | Bearer **опционально** | детали + `version` + `files` + `assets` (`midi`, `stems{...}`, `instrumental`) + `readiness` + `preview_url` + `is_published` + `is_test` + `audio_mode` + размер такта; аддитивно `chart_url` (`str \| null`, абсолютный URL чарта) и `chart_revision` (`int`, 0 — чарта нет); песня дня тоже резолвится (клиент качает ассеты без токена); черновик — только админу, test-песня — админу и её тестировщикам, архив — никому; остальным **404** (не 403). Битый токен → 401 |
 | GET | `/songs/{slug}/chart` | Bearer **опционально** | документ `ffchart` (`format`, `revision`, `source`, `tuning`, `capo`, `tempo`, `time_signature`, `tempo_changes`, `time_signature_changes`, `notes[]`, `notes[].tied`, `notes[].bend_release_semitones` / `notes[].bend_release_beats` (`float`: возврат бенда — сколько полутонов вернуть и когда (биты от начала ноты); 0 = бенд держится до конца, аддитивно) (`bool`: tie continuation — нота написана с тем же ладом и позицией, но не является новой атакой; клиент рисует дугу от предыдущей ноты той же струны/высоты и не скорит её, MIDI звучит одной атакой; аддитивно)); та же видимость, что у деталей и скачивания: черновик — админу, test — тестировщикам, архив — никому, остальным **404**; нет чарта → 404 `Chart not found` (клиент откатывается на разбор MIDI) |
 | GET | `/songs/{slug}/files/{file_id}/download` | Bearer **опционально** | MIDI/MP3; роли `midi`, `drums`, `bass`, `guitar`, `others`, `instrumental`, `preview`; файлы черновика — только админу, файлы test-песни — админу и тестировщикам; остальным 404. Битый токен → 401 |
 | GET | `/characters` | Bearer **опционально** | **голый JSON-массив** `[{id: int, name: str, sheet_url: str, unlocked: bool, unlock_campaign_id: UUID\|null, unlock_campaign_name: str\|null, unlock_condition: str\|null}]`, отсортирован по `name`; пустой список допустим. `id` — целочисленный `ui_characters.public_id`, `sheet_url` — origin-relative `/media/characters/<uuid>.png`. Без токена `unlocked=true` только у стартовых персонажей (`is_starter`); с токеном — у стартовых и выданных (`user_characters`). `unlock_condition` — текст админа или `Complete <campaign name>`; `null`, если башня не выдаёт персонажа. Поля аддитивные: старый сервер их не присылает, клиент считает всех разблокированными |
-| GET | `/admin/songs` | Bearer admin, `search?`, `published?`, `archived?`, `limit`, `offset` | черновики и опубликованные; у каждой песни `daily_weekday`, `audio_mode`, аддитивные `status` (`draft`/`test`/`published`), `is_test`, `access_count` (`access_users` в списке `null`) |
+| GET | `/admin/songs` | Bearer admin, `search?`, `published?`, `archived?`, `limit`, `offset` | черновики и опубликованные **в том же порядке каталога** `(sort_order, created_at, id)`, что и `GET /songs` (поиск/фильтры страницу сужают, но не пересортировывают); у каждой песни `daily_weekday`, `audio_mode`, аддитивные `sort_order` (`int`), `status` (`draft`/`test`/`published`), `is_test`, `access_count` (`access_users` в списке `null`) |
 | GET | `/admin/ui-levels` | Bearer admin | `{items: [{id: UUID, name, sheet_url, content_type, size_bytes, original_name, created_at, updated_at}]}` |
 | POST | `/admin/ui-levels` | Bearer admin, multipart `name`, `file` (PNG 4x2) | 201; 409 дубликат имени; 415 не PNG; 422 неверная сетка |
 | POST | `/admin/ui-levels/{id}/replace` | Bearer admin, multipart `file?`, `name?` | замена спрайт-листа и/или переименование |
@@ -43,7 +43,8 @@ description: Keep the JUCE HTTP client and FastAPI server contract in sync
 | DELETE | `/admin/stage-levels/{id}` | Bearer admin | 204; у песен `stage_id` становится `NULL` |
 | POST | `/admin/songs` | Bearer admin, `slug`, `title`, `bpm`, остальные поля опциональны, `daily_weekday?` (0–6 или `null`), `time_signature_numerator?` (1–32), `time_signature_denominator?` (1/2/4/8/16/32), `audio_mode?` (`stems` по умолчанию / `instrumental`) | черновик |
 | GET | `/admin/songs/{id}` | Bearer admin | детали + `assets` (включая `instrumental`) + `files[]` (все версии с `is_active`) + `readiness` + `daily_weekday` + `audio_mode` + размер такта + `status`/`is_test`/`access_count`/`access_users[]` |
-| PATCH | `/admin/songs/{id}` | Bearer admin, поля песни; `daily_weekday: null` снимает слот; `audio_mode` — `stems`/`instrumental`, `null` → 422; `time_signature_*` — NOT NULL, `null` → 422 | обновлённая песня; смена `audio_mode` увеличивает `Song.version` |
+| PATCH | `/admin/songs/{id}` | Bearer admin, поля песни; `daily_weekday: null` снимает слот; `audio_mode` — `stems`/`instrumental`, `null` → 422; `time_signature_*` — NOT NULL, `null` → 422; `sort_order` (`int ≥ 0`) — сырая позиция без перенумерации (NOT NULL, `null` → 422), не поднимает `Song.version` | обновлённая песня; смена `audio_mode` увеличивает `Song.version` |
+| PUT | `/admin/songs/order` | Bearer admin, `{"song_ids": [UUID, ...]}` (1..1000, без повторов) | плотный порядок каталога `0..n-1` за **одну транзакцию**; ответ — весь каталог в новом порядке (`AdminSongListResponse`, `limit=total`). Дубли/пустой список → **422** (схема), неизвестный id → **404** `Unknown song ids: ...` и **ничего** не записано; песни вне списка сохраняют свой `sort_order`; видимость и `Song.version` не меняются. Источник истины для порядка «Практики» |
 | GET | `/admin/daily` | Bearer admin | 7 слотов `{weekday, weekday_name, song \| null, updated_at}` |
 | PUT | `/admin/daily/{weekday}` | Bearer admin, `{song_id: UUID \| null}`, weekday 0–6 | слот; назначение переносит песню, `422` вне 0–6, `404` неизвестная песня |
 | POST | `/admin/songs/{id}/publish` | Bearer admin | публикация |
@@ -759,12 +760,16 @@ CHECK + индекс) и таблица `daily_slots` (`weekday` PK 0..6, `song_
 Правила и точки применения:
 
 - `GET /songs`, `GET /songs/{slug}`, `GET /songs/{slug}/files/{id}/download`
-  используют одно правило: админ — всё; аноним — `published` без тестировщиков;
-  вошедший — те же плюс строка `song_access` для него. Скрытая песня отвечает
-  **404**, не 403.
-- Каталог (`GET /songs`) отдельно: `include_drafts=1` расширяет выдачу только
-  админу; один лишь токен админа без флага публичный каталог не меняет
-  (клиент теперь всегда шлёт токен).
+  используют одно правило: админ — всё (одиночное чтение); аноним — `published`
+  без тестировщиков; вошедший — те же плюс строка `song_access` для него.
+  Скрытая песня отвечает **404**, не 403.
+- Каталог (`GET /songs`) отдельно: все, включая админа, получают правило игрока
+  (`published` **и** (нет тестировщиков **или** есть строка `song_access`)), то
+  есть test-песня подчиняется логике test-башни — её видит тот, кто в списке,
+  в том числе админ; один лишь токен админа черновиков не показывает.
+  `include_drafts=1` (только админ) — это явный preview: `true()`, всё.
+  Черновик не попадёт в каталог даже если админ в его `song_access`:
+  `is_published` обязателен.
 - `song_access` пишут только `POST /admin/songs/{id}/access` и
   `DELETE /admin/songs/{id}/access/{user_id}`; `UNIQUE(song_id,user_id)`,
   оба FK — `CASCADE`.
@@ -835,6 +840,41 @@ CHECK + индекс) и таблица `daily_slots` (`weekday` PK 0..6, `song_
 - `normal`, `daily` и `preview` ведут себя как раньше; `attempts_today_for_song`
   по-прежнему считает только `normal`, поэтому practice не съедает repeat-слоты.
 - Тесты: `tests/test_practice_mode.py`.
+
+## Порядок каталога «Практика» (миграция `0045_song_sort_order`)
+
+- `songs.sort_order` — `INTEGER NOT NULL DEFAULT 0`. Оба списка — `GET /songs`
+  (клиент) и `GET /admin/songs` (панель) — сортируются `(sort_order,
+  created_at, id)`; общий clause живёт в `app/services/song_order.py`
+  (`SONG_ORDER`), поэтому разойтись они не могут. Клиент
+  (`refreshOnlineCatalog`) добавляет элементы в порядке ответа, поэтому порядок
+  «Практики» задаётся на сервере без релиза клиента.
+- `0` — «не задано», а не позиция: строки, созданные вне админ-API (скрипт,
+  миграция, сырой SQL), остаются на 0 и идут **перед** позиционированными;
+  тай-брейк — `created_at`, затем `id`. API не оставляет новых песен на 0:
+  `POST /admin/songs` пишет `max + 1`, то есть новая песня встаёт в конец
+  каталога.
+- `PUT /admin/songs/order` `{"song_ids": [UUID, ...]}` — плотные `0..n-1` за одну
+  транзакцию. Дубли и пустой список → **422** (валидация схемы), неизвестный id
+  → **404** `Unknown song ids: ...` и **ничего** не записано (все id проверяются
+  до первой записи, коммит один). Песни вне списка сохраняют свой `sort_order`:
+  чтобы задать порядок всего каталога, шлите весь каталог. Ответ — весь каталог
+  в новом порядке (как `GET /admin/songs` без фильтров).
+- `PATCH /admin/songs/{id}` `{"sort_order": N}` — сырое число без перенумерации
+  соседей (единичный escape hatch, `null` → 422); bulk-эндпоинт остаётся
+  источником истины. Порядок **не** поднимает `Song.version`: ассеты не
+  меняются, клиент не перекачивает файлы.
+- Порядок — только презентация: видимость (draft/test/daily/archive) не меняется,
+  test-песня остаётся видимой только тестировщикам.
+- Панель (`admin.js`, список песен): колонка «№» со стрелками вверх/вниз, бейдж
+  «Не сохранено», кнопка «Сохранить порядок» и подсказка, что это порядок
+  раздела «Практика» в игре. Уход со страницы, reload, смена поиска/фильтра при
+  несохранённом порядке спрашивают подтверждение (`beforeunload` +
+  `window.confirm`); порядок кампаний (этапы башни) устроен так же.
+- Миграция `0045_song_sort_order` бэкфиллит существующие строки `0..n-1` по
+  `created_at, id`; downgrade только удаляет колонку.
+- Тесты: `tests/test_song_order.py` (порядок, атомарность, видимость,
+  admin-vs-player), `tests/test_migrations.py::test_song_sort_order_migration_backfills_by_creation_time`.
 
 ## Где искать в клиенте
 

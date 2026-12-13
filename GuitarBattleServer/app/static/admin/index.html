@@ -280,6 +280,24 @@
 
           <div id="pageNote" class="page-note small text-secondary" hidden></div>
 
+          <div id="songOrderBar" class="song-order-bar">
+            <div class="song-order-text">
+              <span class="badge-soft"><i class="bi bi-arrow-down-up"></i>Порядок в игре</span>
+              <span id="songOrderHint" class="small text-secondary">
+                Стрелки в колонке «№» задают порядок песен в разделе «Практика» в самой игре.
+                Сохранённый порядок клиент получает сразу при обновлении каталога — обновлять игру не нужно.
+              </span>
+            </div>
+            <div class="d-inline-flex flex-wrap align-items-center gap-2">
+              <span id="songOrderDirty" class="badge-soft badge-draft" hidden>
+                <i class="bi bi-exclamation-circle"></i>Не сохранено
+              </span>
+              <button id="songOrderSave" class="btn btn-warning btn-sm" type="button" disabled>
+                <i class="bi bi-save me-1"></i>Сохранить порядок
+              </button>
+            </div>
+          </div>
+
           <div id="songPreviewPlayer" class="song-preview-player" hidden>
             <span class="badge-soft badge-preview">
               <i class="bi bi-play-circle"></i>Preview Song
@@ -304,6 +322,7 @@
             <table class="table songs-table align-middle mb-0">
               <thead>
                 <tr>
+                  <th scope="col" class="song-order-col" title="Порядок песен в разделе «Практика»">№</th>
                   <th scope="col">Песня</th>
                   <th scope="col">Статус</th>
                   <th scope="col">Готовность</th>
@@ -317,7 +336,7 @@
                 </tr>
               </thead>
               <tbody id="songsBody">
-                <tr><td colspan="10" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>
+                <tr><td colspan="11" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>
               </tbody>
             </table>
           </div>

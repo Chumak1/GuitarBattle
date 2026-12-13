@@ -361,6 +361,72 @@ code {
   padding: 0.7rem 1rem 0;
 }
 
+/* Order bar above the songs table: how the Practice catalogue is ordered in
+ * the game, plus the single "save the order" action. */
+.song-order-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin: 0.85rem 1rem 0;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--gb-border);
+  border-radius: 0.8rem;
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.song-order-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.7rem;
+  min-width: 0;
+}
+
+.song-order-text .small {
+  max-width: 62ch;
+}
+
+#songOrderSave.is-busy {
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.song-order-col {
+  width: 4.6rem;
+}
+
+.song-order-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.song-order-arrows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.song-order-arrows .action-btn {
+  padding: 0.05rem 0.3rem;
+  line-height: 1;
+}
+
+.song-order-arrows .action-btn i {
+  font-size: 0.72rem;
+}
+
+.badge-position {
+  min-width: 1.9rem;
+  justify-content: center;
+  color: #cfe4ff;
+  background: rgba(109, 183, 255, 0.10);
+  border-color: rgba(109, 183, 255, 0.22);
+  font-variant-numeric: tabular-nums;
+}
+
 .songs-table {
   --bs-table-bg: transparent;
   --bs-table-color: var(--gb-text);

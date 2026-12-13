@@ -76,6 +76,11 @@
     previewRequestId: 0,
     previewLoading: false,
     previewXhr: null,
+    // Catalogue order: the ids exactly as the last successful load/save left
+    // them. Any difference from ``songs`` is an unsaved edit the save button
+    // writes with ``PUT /admin/songs/order``.
+    savedOrder: "",
+    orderSaving: false,
   };
 
   class ApiError extends Error {
@@ -432,7 +437,7 @@
       }
     });
     if (loading) {
-      el("songsBody").innerHTML = '<tr><td colspan="9" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>';
+      el("songsBody").innerHTML = '<tr><td colspan="11" class="table-loading"><span class="spinner-border spinner-border-sm me-2"></span>Загрузка…</td></tr>';
       const table = el("songsBody").closest(".table-responsive");
       if (table) {
         table.hidden = false;
@@ -571,7 +576,7 @@
     return `<div class="d-flex flex-column gap-1 align-items-start">${character}${stage}</div>`;
   }
 
-  function songRow(song) {
+  function songRow(song, index) {
     const artist = song.artist ? escapeHtml(song.artist) : '<span class="text-secondary">Без исполнителя</span>';
     const initial = escapeHtml((song.title || "?").trim().charAt(0).toUpperCase() || "?");
     const archived = Boolean(song.archived_at);
@@ -597,8 +602,26 @@
               <i class="bi ${publishIcon}"></i>
             </button>`;
     const deleteTitle = archived ? "Удалить навсегда" : "Скрыть из каталога";
+    // Position in the *current* list: the table is already in catalogue order,
+    // so the row index is the position the player sees in the Practice list.
+    const position = Number(index) + 1;
     return `
-      <tr data-id="${escapeHtml(song.id)}">
+      <tr data-id="${escapeHtml(song.id)}" data-index="${position - 1}">
+        <td class="song-order-cell">
+          <div class="song-order-controls">
+            <span class="badge-soft badge-position" title="Позиция в каталоге «Практика»">${position}</span>
+            <div class="song-order-arrows">
+              <button type="button" class="action-btn" data-order="up" title="Выше в каталоге" aria-label="Выше в каталоге"
+                      ${position === 1 ? "disabled" : ""}>
+                <i class="bi bi-arrow-up"></i>
+              </button>
+              <button type="button" class="action-btn" data-order="down" title="Ниже в каталоге" aria-label="Ниже в каталоге"
+                      ${position === state.songs.length ? "disabled" : ""}>
+                <i class="bi bi-arrow-down"></i>
+              </button>
+            </div>
+          </div>
+        </td>
         <td>
           <div class="song-cell">
             <div class="cover-thumb">${initial}</div>
@@ -646,19 +669,117 @@
     // any reload/search/filter stops playback and releases the blob URL.
     closePreviewPlayer();
     const body = el("songsBody");
-    body.innerHTML = state.songs.map(songRow).join("");
+    body.innerHTML = state.songs.map((song, index) => songRow(song, index)).join("");
     renderEmptyState(state.songs.length > 0);
 
     if (state.total > state.songs.length) {
-      el("pageNote").textContent = `Показаны ${state.songs.length} из ${state.total}. Уточните поиск, чтобы найти остальные песни.`;
+      el("pageNote").textContent = `Показаны ${state.songs.length} из ${state.total}. Порядок сохраняется для песен в этом списке — снимите поиск и фильтр, чтобы задать порядок всего каталога.`;
+      el("pageNote").hidden = false;
+    } else if (state.search || state.published !== "") {
+      el("pageNote").textContent = "Порядок сохраняется только для песен в текущей выборке. Снимите поиск и фильтр, чтобы задать порядок всего каталога.";
       el("pageNote").hidden = false;
     } else {
       el("pageNote").hidden = true;
     }
+    renderOrderBar();
     renderStats();
   }
 
-  async function loadSongs() {
+  /* ---------- catalogue order (the Practice list in the game) ---------- */
+
+  /** ``id,id,...`` of the rows as they are displayed right now. */
+  function orderSignature(songs = state.songs) {
+    return songs.map((song) => String(song.id)).join(",");
+  }
+
+  /** True when the arrows moved something that ``Сохранить порядок`` would write. */
+  function isOrderDirty() {
+    return orderSignature() !== state.savedOrder;
+  }
+
+  function renderOrderBar() {
+    const dirty = isOrderDirty();
+    const save = el("songOrderSave");
+    const badge = el("songOrderDirty");
+    if (save) {
+      save.disabled = !dirty || state.orderSaving;
+      save.classList.toggle("is-busy", state.orderSaving);
+    }
+    if (badge) {
+      badge.hidden = !dirty;
+    }
+    const hint = el("songOrderHint");
+    if (hint) {
+      hint.textContent = dirty
+        ? "Порядок изменён, но ещё не сохранён: игроки увидят его только после «Сохранить порядок»."
+        : "Стрелки в колонке «№» задают порядок песен в разделе «Практика» в самой игре. "
+          + "Сохранённый порядок клиент получает сразу при обновлении каталога — обновлять игру не нужно.";
+    }
+  }
+
+  /** Swap one row with its neighbour and keep the unsaved state visible. */
+  function moveSong(index, delta) {
+    const from = Number(index);
+    const to = from + Number(delta);
+    if (!Number.isInteger(from) || !Number.isInteger(to)) {
+      return;
+    }
+    if (from < 0 || from >= state.songs.length || to < 0 || to >= state.songs.length) {
+      return;
+    }
+    const [row] = state.songs.splice(from, 1);
+    state.songs.splice(to, 0, row);
+    renderSongs();
+  }
+
+  /** Ask before dropping an unsaved order. ``true`` = ok to continue. */
+  function confirmDiscardOrder() {
+    if (!isOrderDirty()) {
+      return true;
+    }
+    return window.confirm(
+      "Порядок песен изменён, но не сохранён. Продолжить и потерять изменения?",
+    );
+  }
+
+  async function saveSongOrder() {
+    if (!isOrderDirty() || state.orderSaving) {
+      return;
+    }
+    state.orderSaving = true;
+    renderOrderBar();
+    const requested = orderSignature();
+    try {
+      await request("/admin/songs/order", {
+        method: "PUT",
+        body: JSON.stringify({ song_ids: state.songs.map((song) => song.id) }),
+      });
+      // The endpoint answers with the whole catalogue in the new order; the rows
+      // of the current filter are re-read below so the visible list keeps its
+      // search/filter and shows the stored positions.
+      state.savedOrder = requested;
+      showToast("Порядок песен сохранён.");
+      await loadSongs();
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) {
+        return;
+      }
+      showToast(friendlyErrorMessage(error), "danger");
+      showAppAlert(friendlyErrorMessage(error));
+    } finally {
+      state.orderSaving = false;
+      renderOrderBar();
+    }
+  }
+
+  async function loadSongs({ skipOrderGuard = false } = {}) {
+    // A search/filter/refresh replaces the rows, so an unsaved arrow order would
+    // be lost without a word. Ask first; ``Cancel`` keeps the draft order. The
+    // controls that also change ``state`` ask on their own (see the listeners)
+    // and pass ``skipOrderGuard`` once they have the answer.
+    if (!skipOrderGuard && !confirmDiscardOrder()) {
+      return;
+    }
     const requestId = ++state.loadRequestId;
     setSongsLoading(true);
     try {
@@ -677,6 +798,7 @@
       }
       state.songs = data.items || [];
       state.total = data.total || 0;
+      state.savedOrder = orderSignature(state.songs);
       renderSongs();
       showAppAlert("");
     } catch (error) {
@@ -2167,17 +2289,46 @@
     let searchTimer = null;
     el("searchInput").addEventListener("input", (event) => {
       window.clearTimeout(searchTimer);
+      const input = event.target;
       searchTimer = window.setTimeout(() => {
-        state.search = event.target.value.trim();
-        loadSongs();
+        const term = input.value.trim();
+        if (term === state.search) {
+          return;
+        }
+        if (!confirmDiscardOrder()) {
+          return;
+        }
+        state.search = term;
+        loadSongs({ skipOrderGuard: true });
       }, 320);
     });
     el("publishedFilter").addEventListener("change", (event) => {
-      state.published = event.target.value;
-      loadSongs();
+      const value = event.target.value;
+      if (value === state.published) {
+        return;
+      }
+      if (!confirmDiscardOrder()) {
+        // The select snaps back to the filter the table is still showing.
+        event.target.value = state.published;
+        return;
+      }
+      state.published = value;
+      loadSongs({ skipOrderGuard: true });
     });
 
     el("songsBody").addEventListener("click", (event) => {
+      // Catalogue order arrows live in their own column and are handled before
+      // the row actions: they only move the row, they never open a modal.
+      const orderButton = event.target.closest("button[data-order]");
+      if (orderButton) {
+        if (orderButton.disabled) {
+          return;
+        }
+        const row = orderButton.closest("tr[data-index]");
+        const index = Number(row?.dataset.index);
+        moveSong(index, orderButton.dataset.order === "up" ? -1 : 1);
+        return;
+      }
       const button = event.target.closest("button[data-action]");
       if (!button || button.disabled) {
         return;
@@ -2237,6 +2388,18 @@
 
     el("confirmDeleteButton").addEventListener("click", confirmDelete);
     el("passwordForm").addEventListener("submit", savePassword);
+
+    el("songOrderSave")?.addEventListener("click", saveSongOrder);
+
+    // Closing or reloading the panel with an unsaved order asks first, exactly
+    // like leaving a half-edited tower does.
+    window.addEventListener("beforeunload", (event) => {
+      if (!isOrderDirty()) {
+        return;
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    });
   }
 
   function init() {

@@ -75,6 +75,17 @@ class Song(Base):
     archived_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+    #: Position in the Practice catalogue, ascending. The administrator sets it
+    #: with ``PUT /admin/songs/order`` (dense ``0..n-1``, one transaction) and
+    #: both catalogue lists sort by ``(sort_order, created_at, id)``.
+    #: ``0`` is the "unset" default for rows written outside the admin API
+    #: (scripts, migrations, raw SQL): such a song sorts **before** positioned
+    #: songs, with the timestamp and then the id breaking the tie. The admin API
+    #: never leaves a new song at 0 — it appends it as ``max + 1`` — so the
+    #: "unset" case only concerns rows the API did not create.
+    sort_order: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     #: Optional gameplay visuals. Both foreign keys use ``ON DELETE SET NULL``:
     #: deleting a character or a stage never removes a song, it only clears the
     #: selection. ``character_id`` is the source of ``character_name`` and

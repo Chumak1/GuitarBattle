@@ -80,6 +80,9 @@ class SongSummaryResponse(BaseModel):
     duration_seconds: int
     cover_key: str | None
     version: int
+    #: Additive: position in the Practice catalogue the client lists.
+    #: ``0`` is the "unset" default of songs written outside the admin API.
+    sort_order: int = 0
     description: str | None
     created_at: datetime
     #: Additive player-facing hint of the tuning the song is written for

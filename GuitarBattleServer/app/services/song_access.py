@@ -96,26 +96,39 @@ def public_song_clause() -> ColumnElement[bool]:
     return and_(Song.is_published.is_(True), _has_no_testers())
 
 
+def _published_or_listed_clause(user: User | None) -> ColumnElement[bool]:
+    """Published **and** (no testers or listed for ``user``).
+
+    The player rule, applied to every caller: a draft never matches, because
+    ``Song.is_published`` is required. An administrator gets exactly the same
+    catalogue as a tester of the same account, which is what makes a test song
+    appear in the Practice list of an administrator who is on its access list.
+    """
+    if user is not None:
+        return and_(
+            Song.is_published.is_(True),
+            or_(_has_no_testers(), _is_listed(user)),
+        )
+    return public_song_clause()
+
+
 def song_visibility_clause(user: User | None) -> ColumnElement[bool]:
     """SQL condition selecting the songs ``user`` may read (detail/download).
 
     Semantics:
 
-    * administrator -> everything (every song read is an admin action);
+    * administrator -> everything (every song read is an admin action, so a
+      draft can be opened by id for preview);
     * anonymous -> published without testers;
     * signed-in player -> published and (no testers or listed for them).
 
     The *catalogue* is stricter: see :func:`song_catalogue_clause`, where an
-    administrator without ``include_drafts`` sees the public catalogue because
-    the desktop client now always sends its token.
+    administrator without ``include_drafts`` gets the player rule instead, so
+    the token the desktop client now always sends cannot start leaking drafts.
     """
     if user is not None and user.is_admin:
         return true()
-
-    if user is not None and not user.is_admin:
-        return and_(Song.is_published.is_(True), or_(_has_no_testers(), _is_listed(user)))
-
-    return public_song_clause()
+    return _published_or_listed_clause(user)
 
 
 def song_catalogue_clause(
@@ -123,13 +136,18 @@ def song_catalogue_clause(
 ) -> ColumnElement[bool]:
     """Visibility of the *list* endpoint.
 
-    Unlike a single-song read, an administrator sees the public catalogue unless
-    the explicit preview flag is on: the client sends the token for every
-    catalogue refresh now, and a token alone must not start leaking drafts.
+    ``include_drafts`` is the administrator's explicit preview: everything,
+    drafts included. Without it every caller — administrators too — gets the
+    player rule (published and (no testers or listed)), so:
+
+    * a draft stays out of the catalogue (``Song.is_published`` is required);
+    * a published *test* song is listed for the accounts in ``song_access``,
+      administrators included. A test song follows the same logic as a test
+      tower: being listed is what makes it visible, not the admin flag.
     """
-    if user is not None and user.is_admin:
-        return true() if include_drafts else public_song_clause()
-    return song_visibility_clause(user)
+    if user is not None and user.is_admin and include_drafts:
+        return true()
+    return _published_or_listed_clause(user)
 
 
 def song_is_visible(db: Session, song: Song, user: User | None) -> bool:

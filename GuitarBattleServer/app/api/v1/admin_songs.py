@@ -28,6 +28,7 @@ from app.schemas.admin_songs import (
     AdminSongDetailResponse,
     AdminSongFileResponse,
     AdminSongListResponse,
+    AdminSongOrderUpdate,
     AdminSongResponse,
     AdminSongStemsResponse,
     AdminSongUpdate,
@@ -63,6 +64,7 @@ from app.services.song_access import (
     song_status,
 )
 from app.services.song_archive import SongUsage, archive_song, restore_song, song_usage
+from app.services.song_order import SONG_ORDER, next_sort_order
 from app.services.song_assets import (
     AUDIO_ROLES,
     INSTRUMENTAL_ROLE,
@@ -230,6 +232,14 @@ def list_all_songs(
     db: Session = Depends(get_db),
     _: User = Depends(require_admin),
 ) -> AdminSongListResponse:
+    """Every song, drafts and archived included, in the **catalogue order**.
+
+    The order is ``(sort_order, created_at, id)`` — the same clause the player
+    list and the game use — so the table in the panel is the Practice order the
+    administrator edits with ``PUT /admin/songs/order``. Search and the
+    ``published``/``archived`` filters narrow the page but never re-sort it, so
+    an arrow move always means "earlier/later in the catalogue".
+    """
     filters = []
     if search:
         term = f"%{search.strip()}%"
@@ -241,7 +251,7 @@ def list_all_songs(
             Song.archived_at.is_not(None) if archived else Song.archived_at.is_(None)
         )
     total = db.scalar(select(func.count()).select_from(Song).where(*filters)) or 0
-    items = db.scalars(select(Song).where(*filters).order_by(Song.updated_at.desc(), Song.id.asc()).limit(limit).offset(offset)).all()
+    items = db.scalars(select(Song).where(*filters).order_by(*SONG_ORDER).limit(limit).offset(offset)).all()
     files_by_song = load_active_files_by_song(db, (song.id for song in items))
     counts = song_access_counts(db, (song.id for song in items))
     responses = [
@@ -254,10 +264,82 @@ def list_all_songs(
     ]
     return AdminSongListResponse(items=responses, total=total, limit=limit, offset=offset)
 
+@router.put(
+    "/order",
+    response_model=AdminSongListResponse,
+    summary="Set the Practice catalogue order of songs",
+)
+def reorder_songs(
+    payload: AdminSongOrderUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_admin),
+) -> AdminSongListResponse:
+    """Assign ``sort_order = 0..n-1`` in the order of ``song_ids``, atomically.
+
+    ``song_ids`` is the catalogue order the administrator wants: the first id
+    becomes position ``0``, the second ``1``, and so on. Both ``GET /songs`` and
+    ``GET /admin/songs`` sort by ``(sort_order, created_at, id)``, and the game
+    shows the catalogue in the order the API returns, so one call is all that is
+    needed to change the Practice list — no client release.
+
+    Rules:
+
+    * duplicates in ``song_ids`` -> **422** (the schema rejects the body);
+    * an unknown id -> **404** and *nothing* is written: every id is resolved
+      before the first assignment, and the single commit at the end applies all
+      positions or none;
+    * songs that are not in the list keep their own ``sort_order``. Send the
+      whole catalogue to fully control the order; sending one page repositions
+      only that page (the remaining songs keep their numbers, and ties are then
+      broken by ``created_at``/``id``);
+    * visibility and ``Song.version`` are untouched: this is presentation only,
+      no asset re-download is triggered.
+
+    The response is the whole catalogue in the new order (the same payload as
+    ``GET /admin/songs`` without filters), so the panel can re-render directly.
+    """
+    songs = db.scalars(select(Song).where(Song.id.in_(payload.song_ids))).all()
+    by_id = {song.id: song for song in songs}
+    missing = [str(song_id) for song_id in payload.song_ids if song_id not in by_id]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Unknown song ids: " + ", ".join(missing),
+        )
+
+    for position, song_id in enumerate(payload.song_ids):
+        by_id[song_id].sort_order = position
+    db.commit()
+
+    ordered = db.scalars(select(Song).order_by(*SONG_ORDER)).all()
+    files_by_song = load_active_files_by_song(db, (song.id for song in ordered))
+    counts = song_access_counts(db, (song.id for song in ordered))
+    return AdminSongListResponse(
+        items=[
+            _admin_song_response(
+                song,
+                files_by_song.get(song.id, {}),
+                access_count=counts.get(song.id, 0),
+            )
+            for song in ordered
+        ],
+        total=len(ordered),
+        limit=len(ordered),
+        offset=0,
+    )
+
+
 @router.post("", response_model=AdminSongResponse, status_code=status.HTTP_201_CREATED, summary="Create a song draft")
 def create_song(payload: AdminSongCreate, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> AdminSongResponse:
     _validate_song_visuals(db, payload.character_id, payload.stage_id)
-    song = Song(**payload.model_dump(), is_published=False, version=1)
+    # A new song always lands at the end of the catalogue; ``sort_order = 0``
+    # stays the "unset" value for rows written outside this API.
+    song = Song(
+        **payload.model_dump(),
+        is_published=False,
+        version=1,
+        sort_order=next_sort_order(db),
+    )
     db.add(song)
     try:
         db.flush()
@@ -309,6 +391,7 @@ def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(g
         "difficulty",
         "duration_seconds",
         "audio_mode",
+        "sort_order",
     }
     if any(key in non_nullable_fields and value is None for key, value in changes.items()):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Required song fields cannot be null")
@@ -329,7 +412,11 @@ def update_song(song_id: UUID, payload: AdminSongUpdate, db: Session = Depends(g
         _validate_song_visuals(db, effective_character, effective_stage)
     for key, value in changes.items():
         setattr(song, key, value)
-    song.version += 1
+    # ``Song.version`` is the client's asset cache key. A pure ordering change
+    # (and only that) leaves every file untouched, so it must not force a
+    # re-download; every other edit keeps bumping it.
+    if set(changes) != {"sort_order"}:
+        song.version += 1
     try:
         if "daily_weekday" in changes:
             # Setting the weekday schedules the song (moving it out of its old

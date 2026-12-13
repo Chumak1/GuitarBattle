@@ -97,6 +97,11 @@ class AdminSongUpdate(BaseModel):
     #: Omitted keeps the stored selection; explicit ``null`` clears it.
     character_id: UUID | None = None
     stage_id: UUID | None = None
+    #: Raw position in the Practice catalogue (``0`` = first). This is the
+    #: single-song escape hatch; ``PUT /admin/songs/order`` is the source of
+    #: truth and the only endpoint that renumbers the whole catalogue. ``null``
+    #: is rejected because the column is NOT NULL.
+    sort_order: int | None = Field(default=None, ge=0, le=1_000_000)
 
     @field_validator("slug", "title", "genre")
     @classmethod
@@ -158,6 +163,9 @@ class AdminSongResponse(BaseModel):
     duration_seconds: int
     cover_key: str | None
     version: int
+    #: Position in the Practice catalogue. The panel shows it and the arrows
+    #: only exist to change it; ``PUT /admin/songs/order`` writes the numbers.
+    sort_order: int = 0
     is_published: bool
     #: Player-facing tuning hint ("Standard", "Drop D", ...). Additive: an older
     #: server omits it and an older client ignores it.
@@ -195,6 +203,23 @@ class AdminSongResponse(BaseModel):
     stage_id: UUID | None = None
     stage_name: str | None = None
     stage_background_url: str | None = None
+
+
+class AdminSongOrderUpdate(BaseModel):
+    """The catalogue order of the Practice list: first id first.
+
+    Every id must exist and appear once; validation is deliberately strict so a
+    broken panel request can never shuffle the catalogue half-way.
+    """
+
+    song_ids: list[UUID] = Field(min_length=1, max_length=1000)
+
+    @field_validator("song_ids")
+    @classmethod
+    def reject_duplicates(cls, value: list[UUID]) -> list[UUID]:
+        if len(set(value)) != len(value):
+            raise ValueError("song_ids must not contain duplicates")
+        return value
 
 
 class AdminSongAccessUpdate(BaseModel):

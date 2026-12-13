@@ -722,6 +722,84 @@ def test_character_unlocks_backfill_keeps_starters_and_selection(
         command.upgrade(config, "head")
 
 
+def test_song_sort_order_migration_backfills_by_creation_time(db_engine, clean_db):
+    """0045 adds the order column and numbers existing songs by ``created_at``."""
+    config = _alembic_config()
+    assert "sort_order" in _columns(db_engine, "songs")
+
+    ids = [uuid.uuid4() for _ in range(3)]
+    # Insertion order deliberately differs from the creation time: the backfill
+    # must sort by ``created_at, id`` and not by the physical row order.
+    created = [
+        "2024-03-01 10:00:00+00",
+        "2024-01-01 10:00:00+00",
+        "2024-02-01 10:00:00+00",
+    ]
+    with db_engine.begin() as connection:
+        for song_id, created_at in zip(ids, created):
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO songs (
+                        id, slug, title, genre, bpm, difficulty,
+                        duration_seconds, version, is_published, created_at
+                    )
+                    VALUES (
+                        :id, :slug, 'Order Migration Song', 'Rock', 120, 3, 90,
+                        1, false, :created_at
+                    )
+                    """
+                ),
+                {
+                    "id": song_id,
+                    "slug": f"order-migration-{song_id.hex[:12]}",
+                    "created_at": created_at,
+                },
+            )
+
+    try:
+        command.downgrade(config, "0044_song_recommended_tuning")
+        assert "sort_order" not in _columns(db_engine, "songs")
+
+        command.upgrade(config, "head")
+        assert "sort_order" in _columns(db_engine, "songs")
+        with db_engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT id, sort_order FROM songs "
+                    "WHERE slug LIKE 'order-migration-%' ORDER BY sort_order"
+                )
+            ).all()
+        assert [row[0] for row in rows] == [ids[1], ids[2], ids[0]]
+        assert [row[1] for row in rows] == [0, 1, 2]
+
+        # A row inserted without the column keeps the "unset" default, which
+        # sorts before every positioned song.
+        fresh_id = uuid.uuid4()
+        with db_engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO songs (
+                        id, slug, title, genre, bpm, difficulty,
+                        duration_seconds, version, is_published
+                    )
+                    VALUES (
+                        :id, :slug, 'Unset Order Song', 'Rock', 120, 3, 90, 1, false
+                    )
+                    """
+                ),
+                {"id": fresh_id, "slug": f"order-unset-{fresh_id.hex[:12]}"},
+            )
+        with db_engine.connect() as connection:
+            assert connection.scalar(
+                text("SELECT sort_order FROM songs WHERE id = :id"),
+                {"id": fresh_id},
+            ) == 0
+    finally:
+        command.upgrade(config, "head")
+
+
 def test_recommended_tuning_migration_is_additive(db_engine, clean_db):
     """0044 adds a nullable hint column; songs and results are untouched."""
     config = _alembic_config()
