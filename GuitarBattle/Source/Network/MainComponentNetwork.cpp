@@ -1361,6 +1361,10 @@ void MainComponent::rebuildCatalogRows(const juce::var& serverItems)
             row.timeSignatureDenominator = static_cast<int>(
                 item.getProperty("time_signature_denominator", juce::var(0)));
             row.difficulty = static_cast<int>(item.getProperty("difficulty", 1));
+            // Additive admin catalogue position; an older server omits it and
+            // every row stays 0, which leaves the response order untouched.
+            row.sortOrder = static_cast<int>(
+                item.getProperty("sort_order", juce::var(0)));
             row.version = static_cast<int>(item.getProperty("version", 0));
             // Additive: an older server does not send the field, and every row
             // it returns is a published song.
@@ -1411,10 +1415,16 @@ void MainComponent::rebuildCatalogRows(const juce::var& serverItems)
         }
     }
 
-    // The server owns the catalogue order (admin "Порядок песен в практике",
-    // sort_order): keep the response order exactly. The client used to sort by
-    // difficulty and title here, which silently overrode the admin order and
-    // made it impossible to arrange the Practice list.
+    // The server owns the catalogue order (admin "Порядок песен в практике").
+    // Sort explicitly by sort_order, ascending: the Practice list must follow
+    // the admin list one-to-one. Stable, so rows with the same position (an
+    // older server omits the field) keep the response order.
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const CatalogSong& a, const CatalogSong& b)
+                     {
+                         return a.sortOrder < b.sortOrder;
+                     });
+
     catalogSongs = std::move(rows);
 
     int newIndex = 0;

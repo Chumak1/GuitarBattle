@@ -766,6 +766,9 @@ private:
         juce::String previewUrl; // full-song MP3 for the in-app preview, optional
         double bpm = 120.0;
         int difficulty = 1;      // server difficulty, 1-10
+        //: Admin catalogue position (``sort_order``). The Practice list is
+        //: ordered by it, so the admin decides the order in the game.
+        int sortOrder = 0;
         int version = 0;
         bool online = false;
         bool downloaded = false; // assets present in the local cache
