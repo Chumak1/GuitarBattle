@@ -1411,18 +1411,10 @@ void MainComponent::rebuildCatalogRows(const juce::var& serverItems)
         }
     }
 
-    // The catalogue is ordered by the published difficulty, then by title, so
-    // the list reads as a progression instead of an alphabetical dump. The
-    // selection is restored by slug below, so sorting does not move the cursor.
-    std::stable_sort(rows.begin(), rows.end(),
-                     [](const CatalogSong& a, const CatalogSong& b)
-                     {
-                         if (a.difficulty != b.difficulty)
-                             return a.difficulty < b.difficulty;
-
-                         return a.title.compareIgnoreCase(b.title) < 0;
-                     });
-
+    // The server owns the catalogue order (admin "Порядок песен в практике",
+    // sort_order): keep the response order exactly. The client used to sort by
+    // difficulty and title here, which silently overrode the admin order and
+    // made it impossible to arrange the Practice list.
     catalogSongs = std::move(rows);
 
     int newIndex = 0;
