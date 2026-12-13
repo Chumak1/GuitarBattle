@@ -126,6 +126,41 @@ Conventions:
 - `revision` increments on every editor save. The client caches by song version
   and chart revision.
 
+## Editor sampler: how a technique sounds
+
+The admin tab editor plays the chart itself (`GuitarSampler` in
+`app/static/admin/admin-tab-editor.js`) — one sample per attack, pitch-shifted
+with `playbackRate`. It mirrors the game (client 2.0.39):
+
+| Technique | Sound |
+|---|---|
+| plain note | one attack, `playbackRate = 2^((midi - region.root)/12)` |
+| tie (`tied: true`) | no attack; the chain head is held to the chain end |
+| hammer-on / pull-off | softer attack (one strike on the pair) |
+| dead note | the recorded X sample |
+| bend | ramp to `2^(bend_semitones/12)` over `bend_reach_beats`, then hold (a pre-bend starts already at pitch) |
+| slide | **one** source: it glides to `2^(interval/12)` by the end of the source note and holds |
+
+Slide details, because they are easy to get wrong:
+
+* The glided interval is measured to the **landing note's own pitch**
+  (`noteMidi(destination) - noteMidi(source)`), not to
+  `slide_target_fret - fret` — the two disagree when the landing is written on a
+  different string/fret spelling. Without a landing note the fret difference is
+  the fallback.
+* The landing note — the next note on the same string whose fret equals
+  `slide_target_fret`, within 8 beats — is **not struck**: the gliding source is
+  the sound of that note too, and it is held through the landing's duration
+  (`slidePairs()` in the same file). It stays in the data and in the tablature;
+  only the attack is suppressed.
+* A chain `5 -> 8 -> 10` stays two slides: a landing that is itself the source of
+  the next slide keeps its attack, because that strike starts the next gesture.
+* A slide never comes back down. Only a bend with `bend_release_semitones`
+  returns to the written pitch (drawn as the release curve; the sampler keeps the
+  bend-up gesture).
+* Starting playback in the middle of a slide plays the landing normally: the
+  suppressed attack is only skipped when its source is part of the same run.
+
 ## Compatibility
 
 - Old clients keep downloading and parsing MIDI; they ignore the chart.
