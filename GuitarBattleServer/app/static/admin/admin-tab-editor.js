@@ -1014,21 +1014,17 @@
   const SLIDE_ARRIVAL_MAX_BEATS = 8;
 
   /**
-   * Slide pairs of a chart, for the sampler.
+   * Landing notes of the slides in a chart, for the sampler.
    *
-   * ``landings`` maps a slide source to the note it lands on: the next note on
-   * the same string whose fret equals ``slide_target_fret`` and that starts
-   * within :data:`SLIDE_ARRIVAL_MAX_BEATS`.
-   *
-   * ``arrivals`` maps that landing note to its source. A landing is **not**
-   * struck again: the source sample glides to its pitch and keeps sounding
-   * (the game does the same, client 2.0.39). One exception — when the landing is
-   * itself the source of the next slide, its attack *is* the next gesture, so a
-   * chain 5->8->10 stays two slides instead of collapsing into one.
+   * Maps a slide source to the note it lands on: the next note on the same
+   * string whose fret equals ``slide_target_fret`` and that starts within
+   * :data:`SLIDE_ARRIVAL_MAX_BEATS`. The source glides to that note's **own**
+   * pitch (client 2.0.40); the landing keeps its own attack, because the glide
+   * alone left a hole after a short source note.
    *
    * ``notes`` must be sorted by ``start_beat`` (``playChart`` sorts a copy).
    */
-  function slidePairs(notes) {
+  function slideLandings(notes) {
     const landings = new Map();
     for (const note of notes) {
       if (note.tied || note.technique !== "slide") continue;
@@ -1045,12 +1041,7 @@
         break;
       }
     }
-    const arrivals = new Map();
-    for (const [source, landing] of landings) {
-      if (landings.has(landing)) continue; // the landing starts the next slide
-      arrivals.set(landing, source);
-    }
-    return { landings, arrivals };
+    return landings;
   }
 
   function render() {
@@ -2445,38 +2436,17 @@
       // continues, exactly like the rendered MIDI. Collect the tie chains
       // first, then schedule only the attacks.
       const tieEnds = tieChainEnds(notes);
-      // Slides are one continuous sound as well: the note a slide lands on is
-      // not struck, the gliding source keeps sounding it (client 2.0.39).
-      const { landings: slideLandings, arrivals: slideArrivals } = slidePairs(notes);
+      // Slides glide into a landing note; the landing itself keeps its attack
+      // (client 2.0.40) — suppressing it left silence after a short source.
+      const landingsBySource = slideLandings(notes);
 
       for (const note of notes) {
         if (note.tied) continue; // continues the previous sound, no new strike
-        const arrivalOf = slideArrivals.get(note);
-        if (arrivalOf && (Number(arrivalOf.start_beat) || 0) >= from - 1e-6) {
-          // The source of this landing is part of this playback, so it is
-          // already sounding the note. Starting in the middle of a slide must
-          // not silence the note playback starts from, hence the check above.
-          continue;
-        }
         const startBeat = Number(note.start_beat) || 0;
         let durationBeats = Number(note.duration_beats) || 0.25;
         const tiedEnd = tieEnds.get(note);
         if (tiedEnd != null) {
           durationBeats = Math.max(durationBeats, tiedEnd - startBeat);
-        }
-        // The glide completes by the end of the source note and then holds; the
-        // sample itself keeps ringing through the landing note, which produces
-        // no attack of its own.
-        const slideBeats = durationBeats;
-        const landing = slideLandings.get(note);
-        if (landing) {
-          const landingStart = Number(landing.start_beat) || 0;
-          let landingEnd = landingStart + (Number(landing.duration_beats) || 0.25);
-          const landingChainEnd = tieEnds.get(landing);
-          if (landingChainEnd != null) {
-            landingEnd = Math.max(landingEnd, landingChainEnd);
-          }
-          durationBeats = Math.max(durationBeats, landingEnd - startBeat);
         }
         if (startBeat + durationBeats <= from + 1e-6) continue;
         if (startBeat < from - 1e-6) continue;
@@ -2514,13 +2484,14 @@
         // can release.
         if (note.technique === "slide") {
           const target = Number(note.slide_target_fret);
+          const landing = landingsBySource.get(note);
           const semis = landing
             ? this.noteMidi(chart, landing) - midi
             : (Number.isFinite(target) ? target - Number(note.fret) : 0);
           if (Math.abs(semis) > 0.01) {
             const reach = Math.max(
               0.02,
-              secondsForBeat(startBeat + slideBeats) - secondsForBeat(startBeat)
+              secondsForBeat(startBeat + durationBeats) - secondsForBeat(startBeat)
             );
             source.playbackRate.linearRampToValueAtTime(
               baseRate * Math.pow(2, semis / 12),

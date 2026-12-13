@@ -130,7 +130,7 @@ Conventions:
 
 The admin tab editor plays the chart itself (`GuitarSampler` in
 `app/static/admin/admin-tab-editor.js`) — one sample per attack, pitch-shifted
-with `playbackRate`. It mirrors the game (client 2.0.39):
+with `playbackRate`. It mirrors the game (client 2.0.40):
 
 | Technique | Sound |
 |---|---|
@@ -139,7 +139,7 @@ with `playbackRate`. It mirrors the game (client 2.0.39):
 | hammer-on / pull-off | softer attack (one strike on the pair) |
 | dead note | the recorded X sample |
 | bend | ramp to `2^(bend_semitones/12)` over `bend_reach_beats`, then hold (a pre-bend starts already at pitch) |
-| slide | **one** source: it glides to `2^(interval/12)` by the end of the source note and holds |
+| slide | the source glides to `2^(interval/12)` by the end of its own note and holds; the landing note is struck normally |
 
 Slide details, because they are easy to get wrong:
 
@@ -149,17 +149,15 @@ Slide details, because they are easy to get wrong:
   different string/fret spelling. Without a landing note the fret difference is
   the fallback.
 * The landing note — the next note on the same string whose fret equals
-  `slide_target_fret`, within 8 beats — is **not struck**: the gliding source is
-  the sound of that note too, and it is held through the landing's duration
-  (`slidePairs()` in the same file). It stays in the data and in the tablature;
-  only the attack is suppressed.
-* A chain `5 -> 8 -> 10` stays two slides: a landing that is itself the source of
-  the next slide keeps its attack, because that strike starts the next gesture.
+  `slide_target_fret`, within 8 beats — keeps **its own attack**
+  (`slideLandings()` in the same file). Suppressing it left a hole after a short
+  source note (many charts write a 0.25–0.5 beat slide into a landing a full beat
+  later), so the sampler strikes it again; the glide of the source is unchanged.
 * A slide never comes back down. Only a bend with `bend_release_semitones`
   returns to the written pitch (drawn as the release curve; the sampler keeps the
   bend-up gesture).
-* Starting playback in the middle of a slide plays the landing normally: the
-  suppressed attack is only skipped when its source is part of the same run.
+* The source sample plays its written length (plus its tie chain), so a landing
+  is never doubled by a stretched copy of the same pitch.
 
 ## Compatibility
 
