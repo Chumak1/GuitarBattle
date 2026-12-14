@@ -312,6 +312,28 @@ void MainComponent::timerCallback()
             noteActive ? pitchDetector.frequencyToMidi(lastPitch) : -1);
     }
 
+    // Menu music and UI sounds are fetched once at launch with a short
+    // timeout. On a slow or flaky connection those one-shot requests fail and
+    // the client stays silent until a restart, so retry them while they are
+    // still empty.
+    {
+        const double nowMs = juce::Time::getMillisecondCounterHiRes();
+
+        if (! backgroundFetchInFlight && ! backgroundPlayer.hasTrack()
+            && nowMs - lastBackgroundFetchMs > 20000.0)
+        {
+            lastBackgroundFetchMs = nowMs;
+            fetchBackgroundMusic();
+        }
+
+        if (uiSounds.loadedEventCount() == 0
+            && nowMs - lastUiManifestFetchMs > 30000.0)
+        {
+            lastUiManifestFetchMs = nowMs;
+            uiSounds.refreshManifest(onlineAccessToken);
+        }
+    }
+
     // A build found by the launch check is offered only on the main screen:
     // never over the sign-in card, a song, or another modal dialog.
     if (updatePromptPending

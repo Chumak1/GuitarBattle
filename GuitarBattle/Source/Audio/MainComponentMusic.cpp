@@ -108,6 +108,7 @@ void MainComponent::applyBackgroundMusicSettings()
 void MainComponent::fetchBackgroundMusic()
 {
     const int requestId = ++backgroundRequestId;
+    backgroundFetchInFlight = true;
 
     // Public endpoint: no token needed, the player is not signed in yet when
     // the application starts.
@@ -121,7 +122,12 @@ void MainComponent::fetchBackgroundMusic()
                 return;
 
             if (! response.transportOk || response.statusCode != 200)
+            {
+                // A slow or flaky connection must not silence the menu for the
+                // whole session: the timer retries this fetch while it is empty.
+                self->backgroundFetchInFlight = false;
                 return;
+            }
 
             const auto url = response.json.getProperty("url", juce::var()).toString();
 
@@ -129,6 +135,7 @@ void MainComponent::fetchBackgroundMusic()
             {
                 self->backgroundMusicUrl.clear();
                 self->backgroundPlayer.clearTrack();
+                self->backgroundFetchInFlight = false;
                 self->updateMusicState();
                 return;
             }
@@ -167,6 +174,7 @@ void MainComponent::fetchBackgroundMusic()
                                 : 0.0f);
                     }
 
+                    window->backgroundFetchInFlight = false;
                     window->updateMusicState();
                 });
         });

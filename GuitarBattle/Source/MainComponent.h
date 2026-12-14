@@ -1158,6 +1158,12 @@ private:
     juce::String backgroundMusicUrl;
     int previewRequestId = 0;
     int backgroundRequestId = 0;
+    //: Startup fetches (menu music, UI sound manifest) are retried from the
+    //: timer while they are still empty, so a slow connection does not leave
+    //: the client silent for the whole session.
+    bool backgroundFetchInFlight = false;
+    double lastBackgroundFetchMs = 0.0;
+    double lastUiManifestFetchMs = 0.0;
     std::atomic<float> backgroundMusicVolume{ 0.2f };
     std::atomic<bool> backgroundMusicEnabled{ true };
     bool previewButtonPlaying = false;
