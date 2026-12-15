@@ -2030,6 +2030,194 @@ void MainModalOverlayComponent::paint(juce::Graphics& g)
     owner.paintModalOverlay(g);
 }
 
+namespace
+{
+    struct OnboardingCopy
+    {
+        const char* title;
+        const char* body;
+    };
+
+    OnboardingCopy onboardingCopyFor (int step)
+    {
+        switch (step)
+        {
+            case 0:
+                return { "Welcome to FretFight",
+                    "FretFight listens to your real guitar and turns every song into a battle.\n\n"
+                    "LEFT SIDEBAR - the sections: PRACTICE (songs), BATTLE (towers), ONLINE (live duels), "
+                    "FRIENDS, TUNER, VST and SETTINGS.\n"
+                    "TOP BAR - notifications, messages, your profile and level, EXIT.\n\n"
+                    "Press NEXT to see how to choose a song, a tower and a tuning." };
+            case 1:
+                return { "Practice",
+                    "PRACTICE is the song catalogue.\n\n"
+                    "1. Choose a track in the list - the card above shows its tempo, difficulty and best score.\n"
+                    "2. PLAY PREVIEW plays the original mix; START SONG starts the chart.\n"
+                    "3. TEMPO (50 / 75 / 100 / 120%) slows the song down for learning and applies from the next start.\n"
+                    "4. The tablature shows what to play: the gold ring is the next note, the colour is the suggested finger.\n"
+                    "5. The mixer at the bottom sets the volume of stems, MIDI guitar and the metronome." };
+            case 2:
+                return { "Battle",
+                    "BATTLE is the Tower of Riffs.\n\n"
+                    "1. Pick a tower card - each stage inside is one song versus one opponent.\n"
+                    "2. Press FIGHT STAGE to start the current stage; the button is disabled while a tower is locked or complete.\n"
+                    "3. Win a stage to climb the tower. A defeat sends the run back to the first opponent.\n"
+                    "4. Progress is saved on the server, so the tower position follows your account." };
+            case 3:
+                return { "Tuner",
+                    "TUNER tunes your instrument before a run.\n\n"
+                    "1. Choose how many strings you play and pick the tuning for every string.\n"
+                    "2. The song card suggests the tuning it was written in (for example Drop D) - use it if the chart expects it.\n"
+                    "3. Press START and pluck each string: the meter shows how far you are from the target note.\n"
+                    "4. The same tuning is used to fit the tablature and the scoring to your guitar." };
+            default:
+                return { "Ready to play",
+                    "That is the whole interface.\n\n"
+                    "Open PRACTICE to play your first song, or BATTLE to climb a tower.\n"
+                    "The language is switched in the sidebar footer, and this tour can be opened again with the ? button next to the header." };
+        }
+    }
+}
+
+void MainComponent::initialiseOnboarding()
+{
+    if (auto* settings = appProperties.getUserSettings())
+        onboardingCompleted = settings->getBoolValue ("OnboardingCompleted", false);
+
+    const auto style = [this] (juce::TextButton& button, bool primary)
+    {
+        button.setColour (juce::TextButton::buttonColourId,
+                          primary ? UiColors::accent : UiColors::surface2);
+        button.setColour (juce::TextButton::buttonOnColourId, UiColors::accent);
+        button.setColour (juce::TextButton::textColourOffId,
+                          primary ? UiColors::onAccent : UiColors::text);
+        button.setColour (juce::TextButton::textColourOnId, UiColors::onAccent);
+        addChildComponent (button);
+    };
+
+    style (onboardingBackButton, false);
+    style (onboardingNextButton, true);
+    style (onboardingSkipButton, false);
+
+    onboardingNextButton.onClick = [this]
+    {
+        if (onboardingStep + 1 >= onboardingStepCount)
+            finishOnboarding();
+        else
+            applyOnboardingStep (onboardingStep + 1);
+    };
+    onboardingBackButton.onClick = [this]
+    {
+        if (onboardingStep > 0)
+            applyOnboardingStep (onboardingStep - 1);
+    };
+    onboardingSkipButton.onClick = [this] { finishOnboarding(); };
+
+    onboardingBackButton.setButtonText (I18n::tr ("BACK"));
+    onboardingNextButton.setButtonText (I18n::tr ("NEXT"));
+    onboardingSkipButton.setButtonText (I18n::tr ("SKIP"));
+
+    // A small "?" in the gap between the sidebar and the header re-opens the
+    // tour at any time without resetting anything.
+    onboardingHelpButton.setColour (juce::TextButton::buttonColourId, UiColors::surface2);
+    onboardingHelpButton.setColour (juce::TextButton::textColourOffId, UiColors::text);
+    onboardingHelpButton.setTooltip ("Tutorial");
+    onboardingHelpButton.onClick = [this] { startOnboarding(); };
+    addChildComponent (onboardingHelpButton);
+    onboardingHelpButton.setVisible (false);
+}
+
+void MainComponent::startOnboarding()
+{
+    applyOnboardingStep (0);
+}
+
+void MainComponent::applyOnboardingStep (int step)
+{
+    onboardingStep = juce::jlimit (0, onboardingStepCount - 1, step);
+
+    // Show the section the card explains behind the dim: the tour doubles as a
+    // live preview of the real screen.
+    if (onboardingStep == 1)
+        currentSection = AppSection::Songs;
+    else if (onboardingStep == 2)
+        currentSection = AppSection::Campaign;
+    else if (onboardingStep == 3)
+        currentSection = AppSection::Tuner;
+
+    onboardingNextButton.setButtonText (
+        onboardingStep + 1 >= onboardingStepCount ? I18n::tr ("START")
+                                                  : I18n::tr ("NEXT"));
+
+    resized();
+
+    for (auto* button : { &onboardingBackButton, &onboardingNextButton,
+                          &onboardingSkipButton })
+    {
+        button->setVisible (true);
+        button->toFront (false);
+    }
+
+    updateOnboardingLayout();
+    repaint();
+}
+
+void MainComponent::finishOnboarding()
+{
+    onboardingStep = -1;
+    onboardingCompleted = true;
+
+    if (auto* settings = appProperties.getUserSettings())
+    {
+        settings->setValue ("OnboardingCompleted", true);
+        settings->saveIfNeeded();
+    }
+
+    onboardingBackButton.setVisible (false);
+    onboardingNextButton.setVisible (false);
+    onboardingSkipButton.setVisible (false);
+    resized();
+    repaint();
+}
+
+juce::Rectangle<float> MainComponent::onboardingCardBounds() const
+{
+    const float cardWidth = juce::jmin (640.0f,
+                                        static_cast<float> (getWidth()) - 80.0f);
+    const float cardHeight = juce::jmin (360.0f,
+                                         static_cast<float> (getHeight()) - 120.0f);
+
+    return { (static_cast<float> (getWidth()) - cardWidth) * 0.5f,
+             (static_cast<float> (getHeight()) - cardHeight) * 0.5f,
+             cardWidth, cardHeight };
+}
+
+void MainComponent::updateOnboardingLayout()
+{
+    if (onboardingStep < 0)
+    {
+        onboardingBackButton.setVisible (false);
+        onboardingNextButton.setVisible (false);
+        onboardingSkipButton.setVisible (false);
+        return;
+    }
+
+    const auto card = onboardingCardBounds();
+    constexpr int buttonH = 38;
+    constexpr int nextW = 140;
+    constexpr int gap = 12;
+    const int buttonY = static_cast<int> (card.getBottom()) - buttonH - 24;
+
+    onboardingNextButton.setBounds (static_cast<int> (card.getRight()) - 24 - nextW,
+                                    buttonY, nextW, buttonH);
+    onboardingBackButton.setBounds (onboardingNextButton.getX() - gap - 120,
+                                    buttonY, 120, buttonH);
+    onboardingSkipButton.setBounds (static_cast<int> (card.getX()) + 24,
+                                    buttonY, 110, buttonH);
+    onboardingBackButton.setVisible (onboardingStep > 0);
+}
+
 void MainComponent::paintModalOverlay(juce::Graphics& g)
 {
     const float width = static_cast<float>(getWidth());
@@ -2245,6 +2433,57 @@ void MainComponent::paintModalOverlay(juce::Graphics& g)
                          "PRESS RESUME IN THE TOP BAR TO CONTINUE",
                          UiColors::accent,
                          true);
+    }
+
+    // First-run tutorial: a card over the dimmed interface, with the section it
+    // explains opened behind it. The buttons are child components placed by
+    // updateOnboardingLayout().
+    if (onboardingStep >= 0)
+    {
+        g.setColour(UiColors::background.withAlpha(0.80f));
+        g.fillAll();
+
+        const auto card = onboardingCardBounds();
+        GameUi::drawCard(g, card, 22.0f, true);
+
+        g.setColour(UiColors::accent);
+        g.fillRoundedRectangle(card.getX() + 24.0f, card.getY(),
+                               84.0f, 3.0f, 1.5f);
+
+        const auto copy = onboardingCopyFor(onboardingStep);
+
+        g.setColour(UiColors::accent);
+        g.setFont(GameUi::eyebrow(10.0f));
+        g.drawText(I18n::tr("TUTORIAL") + "  " + juce::String(onboardingStep + 1)
+                       + " / " + juce::String(onboardingStepCount),
+                   juce::Rectangle<float>(card.getX() + 24.0f, card.getY() + 20.0f,
+                                          card.getWidth() - 48.0f, 14.0f),
+                   juce::Justification::centredLeft, false);
+
+        g.setColour(UiColors::text);
+        g.setFont(GameUi::heading(26.0f));
+        g.drawText(I18n::tr(copy.title),
+                   juce::Rectangle<float>(card.getX() + 24.0f, card.getY() + 36.0f,
+                                          card.getWidth() - 48.0f, 34.0f),
+                   juce::Justification::centredLeft, false);
+
+        g.setColour(UiColors::muted);
+        g.setFont(GameUi::font(13.0f));
+        g.drawFittedText(I18n::tr(copy.body),
+                         juce::Rectangle<int>(static_cast<int>(card.getX() + 24.0f),
+                                              static_cast<int>(card.getY() + 80.0f),
+                                              static_cast<int>(card.getWidth() - 48.0f),
+                                              static_cast<int>(card.getHeight() - 80.0f - 72.0f)),
+                         juce::Justification::topLeft, 14, 0.85f);
+
+        // Dots: where the player is in the tour.
+        for (int step = 0; step < onboardingStepCount; ++step)
+        {
+            g.setColour(step == onboardingStep ? UiColors::accent
+                                               : UiColors::borderStrong);
+            g.fillEllipse(card.getCentreX() - 32.0f + static_cast<float>(step) * 16.0f,
+                          card.getBottom() - 42.0f, 6.0f, 6.0f);
+        }
     }
 }
 
@@ -3351,6 +3590,21 @@ void MainComponent::resized()
 
     if (notificationPopup != nullptr)
         notificationPopup->setBounds (getLocalBounds());
+
+    // Tutorial overlay buttons follow the card; the "?" that re-opens the tour
+    // sits in the gap between the sidebar and the header while the hub is up.
+    updateOnboardingLayout();
+
+    {
+        const bool helpVisible = shellVisible && onboardingStep < 0;
+        onboardingHelpButton.setVisible (helpVisible);
+
+        if (helpVisible)
+        {
+            onboardingHelpButton.setBounds (shellSideW + 9, 26, 30, 30);
+            onboardingHelpButton.toFront (false);
+        }
+    }
 }
 
 //==============================================================================
@@ -7697,6 +7951,8 @@ void MainComponent::initialiseUi()
     // Resolve the interface language before any widget is built: the stored
     // choice wins, the first launch asks the server about the caller's IP.
     initialiseLanguage();
+
+    initialiseOnboarding();
 
     //==========================================================================
     // Tuner UI

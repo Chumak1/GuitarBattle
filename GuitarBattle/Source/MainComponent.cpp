@@ -334,6 +334,15 @@ void MainComponent::timerCallback()
         }
     }
 
+    // First-run tutorial: shown once, as soon as the signed-in hub is on
+    // screen. The flag is stored in the settings when the tour is finished or
+    // skipped, so it never appears on its own again.
+    if (! onboardingCompleted && onboardingStep < 0 && ! showAuthScreen
+        && gameState == GameState::SongSelect)
+    {
+        startOnboarding();
+    }
+
     // A build found by the launch check is offered only on the main screen:
     // never over the sign-in card, a song, or another modal dialog.
     if (updatePromptPending

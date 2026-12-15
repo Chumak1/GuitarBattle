@@ -69,3 +69,22 @@
     void updateLeaderboardHeaderText();
     int homeSyncTicks = 0;
     int artworkRefreshTicks = 1800;
+
+    // --- First-run onboarding ------------------------------------------------
+    // A short tour of the sidebar sections (Practice, Battle, Tuner) shown once
+    // after the first sign-in as a card with NEXT / BACK / SKIP. The section it
+    // talks about is opened behind the dim, so the text matches the screen.
+    // Completion is stored in the settings; the ? button re-opens the tour.
+    static constexpr int onboardingStepCount = 5;
+    int onboardingStep = -1;
+    bool onboardingCompleted = false;
+    juce::TextButton onboardingNextButton { "NEXT" };
+    juce::TextButton onboardingBackButton { "BACK" };
+    juce::TextButton onboardingSkipButton { "SKIP" };
+    juce::TextButton onboardingHelpButton { "?" };
+    void initialiseOnboarding();
+    void startOnboarding();
+    void applyOnboardingStep (int step);
+    void finishOnboarding();
+    void updateOnboardingLayout();
+    juce::Rectangle<float> onboardingCardBounds() const;
